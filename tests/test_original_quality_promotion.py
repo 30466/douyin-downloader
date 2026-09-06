@@ -320,6 +320,22 @@ class TestOriginalPromotion:
         assert result == base
         assert session.calls == []
 
+    def test_declared_dimensions_win_over_larger_unknown_original(self, tmp_path):
+        """原画探测返回更大文件但更低分辨率时不得降档。"""
+        downloader = _build_video_downloader(tmp_path)
+        aweme = _aweme(gear_size=1_000_000)
+        aweme["video"].update(width=1440, height=1280)
+        aweme["video"]["bit_rate"][0]["play_addr"].update(width=1440, height=1280)
+        base = downloader._build_video_url_candidates(aweme)
+        session = _prepare(downloader, session_response=_FakeResponse(total_size=2_000_000))
+
+        result = asyncio.run(
+            downloader._maybe_promote_original_candidate(aweme, list(base), session)
+        )
+
+        assert result == base
+        assert len(session.calls) == 1
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -27,8 +27,12 @@ def test_can_interactive_login_handles_isatty_error(monkeypatch):
 @pytest.mark.asyncio
 async def test_interactive_relogin_success(monkeypatch, tmp_path):
     cookies_path = tmp_path / "cookies.json"
+    config_path = tmp_path / "config.yml"
+    captured = {}
 
     async def fake_fetch(*, output, **kwargs):
+        captured["output"] = output
+        captured.update(kwargs)
         Path(output).write_text(
             json.dumps({"sessionid": "fresh", "ttwid": "t"}), encoding="utf-8"
         )
@@ -36,10 +40,14 @@ async def test_interactive_relogin_success(monkeypatch, tmp_path):
 
     monkeypatch.setattr(lf, "fetch_cookies", fake_fetch)
 
-    result = await lf.interactive_relogin(cookies_path=cookies_path)
+    result = await lf.interactive_relogin(
+        cookies_path=cookies_path,
+        config_path=config_path,
+    )
     assert result is not None
     assert result["sessionid"] == "fresh"  # spec contract: dict with a sessionid
     assert result == {"sessionid": "fresh", "ttwid": "t"}  # full passthrough of sanitized cookies
+    assert captured == {"output": cookies_path, "config": config_path}
 
 
 @pytest.mark.asyncio

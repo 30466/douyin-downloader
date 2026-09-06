@@ -169,29 +169,59 @@ transcript:
 
 ## Usage
 
-### Run with a config file
+The public CLI has two media workflows: export a creator's work list, then
+download one selected work. Repeating the single-work command and controlling
+batch concurrency belongs to the calling Agent, not to this project.
+
+### 1. Verify or refresh login
 
 ```bash
-python run.py -c config.yml
+python run.py status
+python run.py login    # only when status reports an invalid session
 ```
 
-### Append CLI arguments
+Both `crawl` and `download` stop before doing any target work unless the saved
+local Cookie passes structural and online login validation. Cookie values are
+not written to exported lists.
+
+### 2. Crawl a creator's complete work list
 
 ```bash
-python run.py -c config.yml \
-  -u "https://www.douyin.com/video/7604129988555574538" \
-  -t 8 \
-  -p ./Downloaded
+python run.py crawl "https://www.douyin.com/user/MS4wLjABAAAAxxxx" --data-dir data
 ```
 
-### Arguments
+This writes `data/{creator}/{sec_uid}.json` and `.csv` without downloading
+media. The list contains stable work IDs, title/body, publish time, tags,
+mentions, media type, dimensions and engagement statistics. It deliberately
+does not contain Cookie values or expiring CDN media URLs.
+
+`crawl` accepts a confirmed Douyin creator profile URL only. Account-name and
+Douyin-ID search are intentionally unsupported because the web search flow can
+require an interactive verification page and does not provide a stable mapping.
+
+### 3. Download one selected work
+
+```bash
+python run.py download 7604129988555574538
+python run.py download "https://www.douyin.com/note/7341234567890123456"
+python run.py download 7604129988555574538 --output ./Downloaded
+```
+
+`download` accepts exactly one aweme ID, video URL, or gallery URL. It rejects
+creator profiles. For multiple selected works, an Agent reads the first-stage
+JSON/CSV and invokes this command once per ID, normally with two Agent-managed
+workers.
+
+### Commands and common options
 
 | Argument | Description |
 |----------|-------------|
-| `-u, --url` | Append download link(s), can be repeated |
+| `status` | Validate the saved local login without crawling or downloading |
+| `login` | Open the existing Chromium login flow and save Cookie locally |
+| `crawl PROFILE_URL` | Export the creator list from a confirmed profile URL |
+| `download AWEME` | Download one video or gallery work |
 | `-c, --config` | Specify config file (default: `config.yml`) |
 | `-p, --path` | Specify download directory |
-| `-t, --thread` | Specify concurrency |
 | `--show-warnings` | Show warning/error logs |
 | `-v, --verbose` | Show info/warning/error logs |
 | `--hot-board [N]` | Fetch Douyin hot search board and write JSONL; optional top-N |
@@ -206,105 +236,15 @@ python run.py -c config.yml \
 
 ### Download one video
 
-```yaml
-link:
-  - https://www.douyin.com/video/7604129988555574538
+```bash
+python run.py download 7604129988555574538
 ```
 
 ### Download one image-note
 
-```yaml
-link:
-  - https://www.douyin.com/note/7341234567890123456
+```bash
+python run.py download "https://www.douyin.com/note/7341234567890123456"
 ```
-
-### Download a collection
-
-```yaml
-link:
-  - https://www.douyin.com/collection/7341234567890123456
-```
-
-### Download a music track
-
-```yaml
-link:
-  - https://www.douyin.com/music/7341234567890123456
-```
-
-### Batch download a creator's posts
-
-```yaml
-link:
-  - https://www.douyin.com/user/MS4wLjABAAAAxxxx
-mode:
-  - post
-number:
-  post: 50
-```
-
-### Batch download a creator's liked posts
-
-```yaml
-link:
-  - https://www.douyin.com/user/MS4wLjABAAAAxxxx
-mode:
-  - like
-number:
-  like: 0    # 0 means download all
-```
-
-### Download multiple modes at once
-
-```yaml
-link:
-  - https://www.douyin.com/user/MS4wLjABAAAAxxxx
-mode:
-  - post
-  - like
-  - mix
-  - music
-```
-
-Cross-mode deduplication: the same aweme_id won't be downloaded twice across different modes.
-
-### Download logged-in favorites collection items
-
-```yaml
-link:
-  - https://www.douyin.com/user/self?showTab=favorite_collection
-mode:
-  - collect
-number:
-  collect: 0
-```
-
-### Download logged-in collected mixes
-
-```yaml
-link:
-  - https://www.douyin.com/user/self?showTab=favorite_collection
-mode:
-  - collectmix
-number:
-  collectmix: 0
-```
-
-### Record a live stream (experimental)
-
-```yaml
-link:
-  - https://live.douyin.com/123456789   # or /follow/live/{room_id}
-live:
-  max_duration_seconds: 3600   # 0 = record until broadcaster ends
-  chunk_size: 65536
-  idle_timeout_seconds: 30
-```
-
-The recorder saves an FLV file under `Downloaded/{author}/live/` plus a `*_room.json`
-metadata snapshot. If the broadcaster ends the stream, network goes idle, or you
-Ctrl+C, any already-recorded bytes are preserved (the `.tmp` file is promoted to
-the final file).
 
 ### Collect comments per aweme
 

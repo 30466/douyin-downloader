@@ -1,0 +1,181 @@
+import csv
+import json
+from datetime import datetime
+
+import pytest
+
+from config import ConfigLoader
+from core.user_crawler import UserCrawler, export_crawl_result
+
+
+class _FakeStrategy:
+    def __init__(self, items):
+        self.items = items
+        self.calls = []
+
+    async def collect_items(self, sec_uid, user_info):
+        self.calls.append((sec_uid, user_info))
+        return self.items
+
+
+class _FakeCollector:
+    def __init__(self, items, *, reported_count=1):
+        self.config = ConfigLoader(None)
+        self.strategy = _FakeStrategy(items)
+        self.reported_count = reported_count
+        self.download_calls = 0
+
+    async def _resolve_self_alias(self, sec_uid, modes):
+        assert modes == ["post"]
+        return sec_uid
+
+    async def _resolve_user_info_logged(self, sec_uid, modes):
+        assert modes == ["post"]
+        return {
+            "nickname": "谭思慧在这",
+            "uid": "uid-1",
+            "sec_uid": sec_uid,
+            "unique_id": "tansihui",
+            "short_id": "123456",
+            "signature": "账号简介",
+            "aweme_count": self.reported_count,
+        }
+
+    def _get_mode_strategy(self, mode):
+        assert mode == "post"
+        return self.strategy
+
+    @staticmethod
+    def _detect_media_type(item):
+        return "gallery" if item.get("images") else "video"
+
+    @staticmethod
+    def _is_pinned_aweme(item):
+        return bool(item.get("is_top"))
+
+    @staticmethod
+    def _iter_gallery_items(item):
+        return item.get("images") or []
+
+    @staticmethod
+    def _extract_tags(_item):
+        return ["谭思慧", "舞蹈"]
+
+    async def download(self, _parsed):
+        self.download_calls += 1
+        raise AssertionError("crawl 阶段不得调用媒体下载")
+
+
+def _sample_item():
+    return {
+        "aweme_id": "7600000000000000001",
+        "item_title": "新年舞台",
+        "desc": "和 @CGT48 一起跳舞 #谭思慧",
+        "create_time": 1767225600,
+        "is_top": 1,
+        "author": {
+            "nickname": "谭思慧在这",
+            "uid": "uid-1",
+            "sec_uid": "sec-uid-1",
+        },
+        "text_extra": [
+            {"at_user_nickname": "CGT48", "sec_uid": "mentioned-secret-id"},
+        ],
+        "statistics": {
+            "play_count": 100,
+            "digg_count": 20,
+            "comment_count": 3,
+            "share_count": 4,
+            "collect_count": 5,
+        },
+        "video": {
+            "duration": 12345,
+            "width": 1920,
+            "height": 1080,
+            "play_addr": {
+                "url_list": ["https://temporary-cdn.example/video?token=do-not-export"]
+            },
+        },
+        "cookie": "sessionid=do-not-export",
+    }
+
+
+@pytest.mark.asyncio
+async def test_crawl_projects_filterable_metadata_without_downloading_or_transient_urls():
+    collector = _FakeCollector([_sample_item()])
+    crawler = UserCrawler(collector)
+
+    result = await crawler.crawl(
+        {
+            "type": "user",
+            "sec_uid": "sec-uid-1",
+            "original_url": "https://www.douyin.com/user/sec-uid-1",
+        }
+    )
+
+    assert collector.download_calls == 0
+    assert collector.strategy.calls[0][0] == "sec-uid-1"
+    assert collector.config.get("number")["post"] == 0
+    assert collector.config.get("start_time") == ""
+    assert collector.config.get("end_time") == ""
+    assert result["crawl"] == {
+        "mode": "post",
+        "requested_all": True,
+        "completed": True,
+        "profile_reported_count": 1,
+        "exported_count": 1,
+    }
+
+    work = result["works"]["7600000000000000001"]
+    assert work["title"] == "新年舞台"
+    assert work["description"] == "和 @CGT48 一起跳舞 #谭思慧"
+    assert work["tags"] == ["谭思慧", "舞蹈"]
+    assert work["mentions"] == ["CGT48", "mentioned-secret-id"]
+    assert work["statistics"]["play"] == 100
+    assert work["media"] == {
+        "image_count": 0,
+        "duration_ms": 12345,
+        "width": 1920,
+        "height": 1080,
+    }
+    assert datetime.fromisoformat(work["published_at"]).utcoffset().total_seconds() == 8 * 3600
+
+    serialized = json.dumps(result, ensure_ascii=False)
+    assert "sessionid=" not in serialized
+    assert "temporary-cdn.example" not in serialized
+    assert "token=do-not-export" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_crawl_marks_possible_incomplete_export_from_profile_count():
+    collector = _FakeCollector([_sample_item()], reported_count=2)
+
+    result = await UserCrawler(collector).crawl(
+        {"type": "user", "sec_uid": "sec-uid-1"}
+    )
+
+    assert result["crawl"]["requested_all"] is True
+    assert result["crawl"]["completed"] is False
+
+
+@pytest.mark.asyncio
+async def test_export_crawl_result_writes_json_and_standard_csv(tmp_path):
+    collector = _FakeCollector([_sample_item()])
+    result = await UserCrawler(collector).crawl(
+        {"type": "user", "sec_uid": "sec-uid-1"}
+    )
+
+    paths = await export_crawl_result(result, tmp_path / "data")
+
+    assert paths.count == 1
+    assert paths.json_path == tmp_path / "data" / "谭思慧在这" / "sec-uid-1.json"
+    assert paths.csv_path == tmp_path / "data" / "谭思慧在这" / "sec-uid-1.csv"
+    saved = json.loads(paths.json_path.read_text(encoding="utf-8"))
+    assert saved["works"]["7600000000000000001"]["selected"] is True
+
+    with paths.csv_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 1
+    assert rows[0]["aweme_id"] == "7600000000000000001"
+    assert rows[0]["selected"] == "true"
+    assert json.loads(rows[0]["tags"]) == ["谭思慧", "舞蹈"]

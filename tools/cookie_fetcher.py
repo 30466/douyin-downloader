@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -35,6 +36,55 @@ PRIMARY_WAIT_UNTIL = "networkidle"
 FALLBACK_WAIT_UNTIL = "domcontentloaded"
 PRIMARY_TIMEOUT_MS = 300_000
 FALLBACK_TIMEOUT_MS = 300_000
+
+
+def _existing_chromium_executable() -> Optional[str]:
+    """Find an already-installed Playwright Chromium without downloading one.
+
+    Playwright's Python package pins a browser revision.  A package upgrade can
+    therefore make ``launch()`` look for a newer revision even when an older,
+    working Chromium is already present on the machine.  Reuse the newest
+    complete revision we can find and let Playwright fall back to its normal
+    resolver when no compatible-looking installation is available.
+    """
+    configured_root = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    roots = []
+    if configured_root and configured_root != "0":
+        roots.append(Path(configured_root).expanduser())
+    if sys.platform == "darwin":
+        roots.append(Path.home() / "Library" / "Caches" / "ms-playwright")
+    elif sys.platform.startswith("linux"):
+        roots.append(Path.home() / ".cache" / "ms-playwright")
+    elif sys.platform == "win32":
+        roots.append(Path.home() / "AppData" / "Local" / "ms-playwright")
+
+    candidates = []
+    for root in roots:
+        candidates.extend(
+            [
+                path
+                for path in root.glob("chromium-*/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing")
+                if path.is_file()
+            ]
+        )
+        candidates.extend(
+            [path for path in root.glob("chromium-*/chrome-linux/chrome") if path.is_file()]
+        )
+        candidates.extend(
+            [path for path in root.glob("chromium-*/chrome-win/chrome.exe") if path.is_file()]
+        )
+
+    if not candidates:
+        return None
+
+    def revision(path: Path) -> int:
+        try:
+            marker = next(part for part in reversed(path.parts) if part.startswith("chromium-"))
+            return int(marker.split("-", 1)[1])
+        except (IndexError, ValueError):
+            return -1
+
+    return str(max(candidates, key=revision))
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -88,7 +138,13 @@ async def capture_cookies(args: argparse.Namespace) -> int:
 
     async with async_playwright() as p:
         browser_factory = getattr(p, args.browser)
-        browser = await browser_factory.launch(headless=args.headless)
+        launch_kwargs = {"headless": args.headless}
+        if args.browser == "chromium":
+            executable_path = _existing_chromium_executable()
+            if executable_path:
+                launch_kwargs["executable_path"] = executable_path
+                print(f"[INFO] Reusing existing Chromium: {executable_path}")
+        browser = await browser_factory.launch(**launch_kwargs)
         context = await browser.new_context()
         page = await context.new_page()
         observed_cookie_headers: List[str] = []

@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover
 
 
 from config import ConfigLoader
-from server.app import build_app
+from server.app import _execute_download, _ServerDeps, build_app
 from server.jobs import JobManager
 
 
@@ -101,6 +101,50 @@ def test_download_endpoint_rejects_empty_url(tmp_path):
     with TestClient(app) as client:
         resp = client.post("/api/v1/download", json={"url": ""})
         assert resp.status_code == 400
+
+
+def test_execute_download_rejects_creator_profile_before_factory(tmp_path, monkeypatch):
+    config = ConfigLoader(None)
+    config.update(path=str(tmp_path))
+    deps = _ServerDeps(config)
+    created = []
+
+    monkeypatch.setattr(
+        "server.app.DownloaderFactory.create",
+        lambda *args, **kwargs: created.append((args, kwargs)),
+    )
+
+    with pytest.raises(RuntimeError, match="只接受一个视频或图文作品"):
+        asyncio.run(
+            _execute_download(
+                "https://www.douyin.com/user/MS4wLjABAAAAcreator",
+                deps,
+            )
+        )
+
+    assert created == []
+
+
+def test_execute_download_requires_valid_login_before_factory(tmp_path, monkeypatch):
+    config = ConfigLoader(None)
+    config.update(path=str(tmp_path))
+    deps = _ServerDeps(config)
+    created = []
+
+    monkeypatch.setattr(
+        "server.app.DownloaderFactory.create",
+        lambda *args, **kwargs: created.append((args, kwargs)),
+    )
+
+    with pytest.raises(RuntimeError, match="登录态无效"):
+        asyncio.run(
+            _execute_download(
+                "https://www.douyin.com/video/7600000000000000001",
+                deps,
+            )
+        )
+
+    assert created == []
 
 
 def test_get_unknown_job_returns_404(tmp_path):

@@ -495,6 +495,22 @@ async def test_build_video_url_candidates_includes_all_direct_mirrors(tmp_path):
     await api_client.close()
 
 
+async def test_build_video_url_candidates_rejects_watermarked_only_source(tmp_path):
+    downloader, api_client = _build_downloader(tmp_path)
+    aweme = {
+        "aweme_id": "1",
+        "video": {
+            "play_addr": {
+                "url_list": ["https://v3-web.douyinvod.com/playwm/only.mp4?watermark=1"]
+            }
+        },
+    }
+
+    assert downloader._build_video_url_candidates(aweme) == []
+
+    await api_client.close()
+
+
 @pytest.mark.asyncio
 async def test_video_download_falls_back_to_play_url_when_direct_fails(tmp_path):
     downloader, api_client = _build_downloader(tmp_path)
@@ -1487,6 +1503,27 @@ def test_collect_image_urls_prefers_non_watermark_gallery_fields(tmp_path):
         "https://cdn.example.com/clean-display.webp",
         "https://cdn.example.com/clean-top.webp",
     ]
+
+    asyncio.run(api_client.close())
+
+
+def test_collect_image_urls_rejects_watermarked_only_field(tmp_path):
+    downloader, api_client = _build_downloader(tmp_path)
+
+    aweme_data = {
+        "aweme_id": "100006",
+        "image_post_info": {
+            "images": [
+                {
+                    "owner_watermark_image": {
+                        "url_list": ["https://cdn.example.com/owner_watermark_image.webp"]
+                    }
+                }
+            ]
+        },
+    }
+
+    assert downloader._collect_image_urls(aweme_data) == []
 
     asyncio.run(api_client.close())
 

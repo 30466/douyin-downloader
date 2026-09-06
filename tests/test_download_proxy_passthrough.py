@@ -43,6 +43,9 @@ class _RecordingAPIClient:
     async def resolve_short_url(self, _url):
         return None
 
+    async def get_self_info(self):
+        return {"nickname": "logged-in-test-user"}
+
 
 class _FakeDownloader:
     async def download(self, _parsed):
@@ -57,6 +60,13 @@ def _run_execute_download(monkeypatch, tmp_path, config_updates: Dict[str, Any])
 
     deps = _ServerDeps(ConfigLoader(None))
     deps.config.update(path=str(tmp_path), **config_updates)
+    deps.cookie_manager.set_cookies(
+        {
+            "ttwid": "test-ttwid",
+            "odin_tt": "test-odin",
+            "passport_csrf_token": "test-csrf",
+        }
+    )
 
     _RecordingAPIClient.reset()
     monkeypatch.setattr(server_app, "DouyinAPIClient", _RecordingAPIClient)

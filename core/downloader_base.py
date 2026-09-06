@@ -656,12 +656,15 @@ class BaseDownloader(ABC):
 
             for index, candidates in enumerate(image_url_candidates, start=1):
                 download_result: bool | Path = False
+                clean_candidates = [
+                    url for url in candidates if not self._is_watermarked_media_url(url)
+                ]
                 # 与 _download_first_available 同原则：多镜像时镜像列表本身
                 # 就是重试机制（每镜像单次尝试），单镜像才保留退避重试——
                 # 否则死镜像 × 每镜像 4 次退避嵌套，一张图最坏能拖数分钟。
-                use_backoff = len(candidates) == 1
-                for url_index, image_url in enumerate(candidates):
-                    is_last = url_index == len(candidates) - 1
+                use_backoff = len(clean_candidates) == 1
+                for url_index, image_url in enumerate(clean_candidates):
+                    is_last = url_index == len(clean_candidates) - 1
                     suffix = self._infer_image_extension(image_url)
                     image_path = save_dir / f"{file_stem}_{index}{suffix}"
                     download_result = await self._download_with_retry(
@@ -1044,7 +1047,7 @@ class BaseDownloader(ABC):
         url_candidates = [c for c in (play_addr.get("url_list") or []) if c]
         url_candidates.sort(key=lambda u: 0 if "watermark=0" in u else 1)
 
-        direct_candidates, play_candidate, watermarked_candidate = self._partition_video_candidates(
+        direct_candidates, play_candidate, _watermarked_candidate = self._partition_video_candidates(
             url_candidates
         )
 
@@ -1059,8 +1062,10 @@ class BaseDownloader(ABC):
         )
         if constructed:
             return [constructed]
-        if watermarked_candidate:
-            return [watermarked_candidate]
+        logger.warning(
+            "No watermark-free video source found for aweme %s; refusing watermarked fallback",
+            aweme_data.get("aweme_id"),
+        )
         return []
 
     def _partition_video_candidates(
@@ -1159,17 +1164,18 @@ class BaseDownloader(ABC):
         candidates: List[Tuple[str, Dict[str, str]]],
         session,
     ) -> List[Tuple[str, Dict[str, str]]]:
-        """original 画质下探测原画,比所选档大时置顶为首选候选。
+        """在不牺牲画面尺寸的前提下尝试使用上传原片。
 
-        置顶前必须比较真实大小:存在超分重编码档大于原画的反例(如
-        7508597705644985612,档 47.4M > 原画 31.7M),盲选原画会降质。
-        置顶的是探测时已跟随 302 的直连 CDN 地址,避免下载时重抽 play
-        端点的 PCDN 落点;探测失败时保持原候选链,行为与旧版一致。
+        ``ratio=default`` 并不总是返回比转码档更高分辨率的文件；实际
+        可能返回一个更小的兼容源，只是文件字节数恰好更大。接口元数据
+        已经提供最高画面尺寸时，尺寸档优先，避免把 1440×1280 降成
+        810×720。只有已知转码档低于作品声明尺寸，或接口没有尺寸信息时，
+        才使用原片探测结果，并继续用文件大小过滤明显更小的原片。
         """
         quality = str(self.config.get("video_quality") or "highest").strip().lower()
         # 探测有代价(原片可达转码档 8 倍体积,每条多一次超时上限 10s 的请求),
         # 所以它是 original 这一档的显式语义,而不是 highest 的隐含行为——
-        # 藏在 highest 里用户既看不见也关不掉。默认值仍是 highest,即默认不探。
+        # 藏在 highest 里用户既看不见也关不掉。
         if quality != "original":
             return candidates
         # 付费作品的 play_addr 就是试看渲染版本身，ratio=default 探到的
@@ -1182,6 +1188,14 @@ class BaseDownloader(ABC):
         uri = self._pick_source_uri(video, play_addr, paid=is_paid_content(aweme_data))
         if not uri:
             return candidates
+
+        # 每条 original 作品都要走到这里进行 ratio=default 探测；但
+        # video.width/height 是详情接口对上传作品尺寸的声明。若最高
+        # bit_rate 档已经覆盖这个尺寸，探测结果即使更大，也不能再用
+        # “文件更大”这一单一指标把低分辨率源置顶。
+        declared_width = self._positive_int(video.get("width"))
+        declared_height = self._positive_int(video.get("height"))
+
         probed = await self._probe_original_play_source(
             str(uri),
             session,
@@ -1190,6 +1204,13 @@ class BaseDownloader(ABC):
         if not probed:
             return candidates
         original_url, original_size = probed
+        if self._is_watermarked_media_url(original_url):
+            return candidates
+        if declared_width and declared_height:
+            declared_pixels = declared_width * declared_height
+            _short_edge, selected_pixels = self._resolution_metrics({}, play_addr)
+            if selected_pixels >= declared_pixels:
+                return candidates
         try:
             selected_size = int(play_addr.get("data_size") or 0)
         except (TypeError, ValueError):
@@ -1425,7 +1446,10 @@ class BaseDownloader(ABC):
                 (item.get("download_url_list"), item, 6),
                 (item.get("owner_watermark_image"), item.get("owner_watermark_image"), 7),
             )
-            if candidates:
+            # Keep clean mirrors as fallback candidates, but never create a
+            # gallery item whose only available address is explicitly marked
+            # as watermarked.
+            if candidates and any(not self._is_watermarked_media_url(url) for url in candidates):
                 image_urls.append(candidates)
         if not image_urls:
             logger.warning(

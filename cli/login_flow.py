@@ -36,6 +36,7 @@ def can_interactive_login(*, serve: bool = False) -> bool:
 
 async def interactive_relogin(
     cookies_path: Path = _DEFAULT_COOKIES_PATH,
+    config_path: Optional[Path] = None,
 ) -> Optional[dict]:
     """Open a browser, guide login, capture cookies. Returns fresh cookies or None."""
     print(
@@ -43,7 +44,7 @@ async def interactive_relogin(
         "登录成功后回到本终端按 Enter。\n"
     )
     try:
-        rc = await fetch_cookies(output=cookies_path)
+        rc = await fetch_cookies(output=cookies_path, config=config_path)
     except Exception as exc:  # noqa: BLE001 — surface, don't crash the run
         logger.error("Interactive relogin failed to launch: %s", exc)
         print(

@@ -58,15 +58,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "rate_limit": 2,
     "proxy": "",
     # 视频下载画质。可选值：
-    #   "original" - 原画：探测上传原片（ratio=default，转码档列表之外，可比
-    #                最高转码档大数倍），比最高转码档大则优先下载；探测失败
-    #                退回最高转码档。代价是每条作品多一次探测请求（超时 10s）
-    #   "highest"  - 最高转码档（默认）：只在 bit_rate 阶梯里挑，不发探测请求
+    #   "original" - 尝试上传原片（ratio=default）；但若接口已提供同等或
+    #                更高画面尺寸的转码档，则保留该尺寸档，避免原画探测返回
+    #                更大文件却更低分辨率的兼容源。探测失败时退回最高档。
+    #   "highest"  - 最高转码档：只在 bit_rate 阶梯里挑，不发探测请求
     #   "lowest"   - 最低可用档（省流量）
     #   "1440p" / "1080p" / "720p" / "540p" / "480p" / "360p"
     #              - 指定分辨率，匹配不到时自动降级到最接近的可用档
     # 注：实际可用档位取决于原视频上传质量；完整尺寸按短边匹配，仅有 width 时兼容旧响应。
-    "video_quality": "highest",
+    "video_quality": "original",
     "database": True,
     "database_path": "dy_downloader.db",
     "progress": {

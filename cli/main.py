@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import sys
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ from core import (
     DownloaderFactory,
     LoginRequiredError,
     URLParser,
+    UserCrawler,
+    export_crawl_result,
 )
 from storage import Database, FileManager
 from utils.logger import set_console_log_level, setup_logger
@@ -35,6 +38,59 @@ def _as_bool(value: Any, default: bool = True) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
+
+
+async def _probe_authenticated_session(config: ConfigLoader, cookies) -> bool:
+    try:
+        async with DouyinAPIClient(cookies, proxy=config.get("proxy")) as api_client:
+            return bool(await api_client.get_self_info())
+    except LoginRequiredError:
+        return False
+    except Exception as exc:  # noqa: BLE001 - fail closed before crawling
+        logger.warning("Login preflight failed: %s", exc)
+        return False
+
+
+async def _ensure_authenticated_session(
+    config: ConfigLoader, cookie_manager: CookieManager
+) -> bool:
+    """Verify the local session before any crawl or download starts.
+
+    A structurally incomplete/expired session is refreshed first; the caller
+    must not start work and wait for a later API failure to discover it.
+    Cookie values are kept inside the local process and are never logged.
+    """
+
+    if cookie_manager.validate_cookies() and await _probe_authenticated_session(
+        config, cookie_manager.get_cookies()
+    ):
+        display.print_success("登录态已确认。")
+        return True
+
+    if not can_interactive_login(serve=False):
+        display.print_error("登录预检失败，未开始任务；请先运行 login。")
+        return False
+
+    display.print_warning("本地登录态不可用，先打开浏览器登录，登录完成后才开始任务。")
+    config_path = Path(config.config_path) if config.config_path else None
+    fresh_cookies = await interactive_relogin(config_path=config_path)
+    config.update(cookies=fresh_cookies or {})
+    cookie_manager.set_cookies(fresh_cookies or {})
+    if not fresh_cookies or not cookie_manager.validate_cookies():
+        display.print_error("登录预检未通过，已停止任务。")
+        return False
+    if not await _probe_authenticated_session(config, cookie_manager.get_cookies()):
+        display.print_error("新登录态预检未通过，已停止任务。")
+        return False
+    display.print_success("登录态已确认。")
+    return True
+
+
+async def _ensure_login_before_download(
+    config: ConfigLoader, cookie_manager: CookieManager
+) -> bool:
+    """Backward-compatible name for the mandatory auth preflight."""
+    return await _ensure_authenticated_session(config, cookie_manager)
 
 
 async def _run_with_relogin(make_coro, cookie_manager, *, serve=False):
@@ -78,6 +134,8 @@ async def download_url(
     cookie_manager: CookieManager,
     database: Database = None,
     progress_reporter: ProgressDisplay = None,
+    *,
+    single_work_only: bool = False,
 ):
     if progress_reporter:
         progress_reporter.advance_step("初始化", "创建下载组件")
@@ -110,6 +168,13 @@ async def download_url(
             if progress_reporter:
                 progress_reporter.update_step("解析链接", "URL 解析失败")
             display.print_error(f"Failed to parse URL: {url}")
+            return None
+
+        if single_work_only and parsed.get("type") not in {"video", "gallery"}:
+            display.print_error(
+                "download 只接受一个作品 ID、视频链接或图文链接；"
+                "账号主页请先使用 crawl 导出清单。"
+            )
             return None
 
         # 能力门禁：这些类型解析得出来，但永远不会有下载器（见
@@ -193,7 +258,97 @@ async def download_url(
         return result
 
 
+def _clone_config(config: ConfigLoader) -> ConfigLoader:
+    cloned = ConfigLoader(None)
+    cloned.config = deepcopy(config.config)
+    return cloned
+
+
+def _normalize_single_work_input(value: str) -> str:
+    target = str(value or "").strip()
+    if target.isdigit():
+        return f"https://www.douyin.com/video/{target}"
+    return target
+
+
+async def _run_user_crawl_command(
+    target: str,
+    config: ConfigLoader,
+    cookie_manager: CookieManager,
+    *,
+    output_root: Path,
+):
+    crawl_config = _clone_config(config)
+    file_manager = FileManager(crawl_config.get("path") or "./Downloaded/")
+    rate_limiter = RateLimiter(max_per_second=float(crawl_config.get("rate_limit", 2) or 2))
+    retry_handler = RetryHandler(max_retries=int(crawl_config.get("retry_times", 3) or 3))
+    queue_manager = QueueManager(max_workers=1)
+
+    async with DouyinAPIClient(
+        cookie_manager.get_cookies(),
+        proxy=crawl_config.get("proxy"),
+    ) as api_client:
+        resolved = str(target or "").strip()
+        if "://" not in resolved and "douyin.com" not in resolved.lower():
+            display.print_error("crawl 只接受抖音账号主页链接，不再支持账号名称或抖音号搜索。")
+            return None
+        if "://" not in resolved:
+            resolved = f"https://{resolved.lstrip('/')}"
+        if is_short_url(resolved):
+            resolved = await api_client.resolve_short_url(normalize_short_url(resolved)) or ""
+        parsed = URLParser.parse(resolved)
+        if not parsed or parsed.get("type") != "user":
+            display.print_error("crawl 只接受抖音账号主页链接，不接受单作品链接。")
+            return None
+
+        collector = DownloaderFactory.create(
+            "user",
+            crawl_config,
+            api_client,
+            file_manager,
+            cookie_manager,
+            database=None,
+            rate_limiter=rate_limiter,
+            retry_handler=retry_handler,
+            queue_manager=queue_manager,
+            progress_reporter=None,
+        )
+        if collector is None:
+            display.print_error("无法创建账号作品列表抓取器。")
+            return None
+
+        result = await UserCrawler(collector).crawl(parsed)
+        paths = await export_crawl_result(result, output_root)
+        account = result.get("account", {})
+        display.print_success(
+            f"作品清单已保存：{account.get('nickname', 'unknown')} / {paths.count} 条"
+        )
+        display.print_info(f"JSON: {paths.json_path.resolve()}")
+        display.print_info(f"CSV: {paths.csv_path.resolve()}")
+        return paths
+
+
+async def _run_login_command(config: ConfigLoader, cookie_manager: CookieManager) -> bool:
+    if not can_interactive_login(serve=False):
+        display.print_error("当前终端不能进行交互登录，请在可交互终端运行 login。")
+        return False
+    config_path = Path(config.config_path) if config.config_path else None
+    fresh_cookies = await interactive_relogin(config_path=config_path)
+    if not fresh_cookies:
+        return False
+    config.update(cookies=fresh_cookies)
+    cookie_manager.set_cookies(fresh_cookies)
+    if not cookie_manager.validate_cookies() or not await _probe_authenticated_session(
+        config, cookie_manager.get_cookies()
+    ):
+        display.print_error("登录完成，但在线校验未通过。")
+        return False
+    display.print_success("登录态有效，已保存到本地。")
+    return True
+
+
 async def main_async(args):
+    command = getattr(args, "command", None)
     if not args.serve:
         display.show_banner()
 
@@ -202,10 +357,10 @@ async def main_async(args):
     else:
         config_path = "config.yml"
 
-    # 若 config 不存在且使用了 --hot-board / --search / --serve 等独立子命令，
-    # 允许以默认配置运行（只要命令行提供了 --path）。
+    # 若 config 不存在且使用了独立子命令，允许以内存默认配置运行。
     if not Path(config_path).exists():
-        if not (args.hot_board is not None or args.search or args.serve):
+        standalone_command = command in {"crawl", "download", "login", "status"}
+        if not (args.hot_board is not None or args.search or args.serve or standalone_command):
             display.print_error(f"Config file not found: {config_path}")
             return
         # For ``--serve`` we still pass the (yet-missing) path so later
@@ -223,13 +378,50 @@ async def main_async(args):
     if args.path:
         config.update(path=args.path)
 
+    cookies = config.get_cookies()
+    cookie_manager = CookieManager("config/cookies.json")
+    if cookies:
+        cookie_manager.set_cookies(cookies)
+
+    if command == "login":
+        await _run_login_command(config, cookie_manager)
+        return
+    if command == "status":
+        valid = cookie_manager.validate_cookies() and await _probe_authenticated_session(
+            config, cookie_manager.get_cookies()
+        )
+        if valid:
+            display.print_success("登录态有效。")
+        else:
+            display.print_error("登录态无效；请先运行 login。")
+        return
+    if command == "crawl":
+        crawl_target = str(args.target or "").strip()
+        if "://" not in crawl_target and "douyin.com" not in crawl_target.lower():
+            display.print_error("crawl 只接受抖音账号主页链接，不再支持账号名称或抖音号搜索。")
+            return
+        if not await _ensure_authenticated_session(config, cookie_manager):
+            return
+        await _run_user_crawl_command(
+            crawl_target,
+            config,
+            cookie_manager,
+            output_root=Path(args.data_dir or "data"),
+        )
+        return
+    if command == "download":
+        target = _normalize_single_work_input(args.target)
+        config.update(link=[target])
+        if args.single_output:
+            config.update(path=args.single_output)
+
     # 独立子命令：热榜 / 搜索 / 服务
     if args.hot_board is not None or args.search:
-        discovery_cm = CookieManager()
-        discovery_cm.set_cookies(config.get_cookies())
+        if not await _ensure_authenticated_session(config, cookie_manager):
+            return
         await _run_with_relogin(
-            lambda: _run_discovery_subcommand(args, config, discovery_cm),
-            discovery_cm,
+            lambda: _run_discovery_subcommand(args, config, cookie_manager),
+            cookie_manager,
             serve=False,
         )
         return
@@ -238,10 +430,7 @@ async def main_async(args):
         return
 
     if args.url:
-        urls = args.url if isinstance(args.url, list) else [args.url]
-        for url in urls:
-            if url not in config.get("link", []):
-                config.update(link=config.get("link", []) + [url])
+        config.update(link=[_normalize_single_work_input(args.url)])
 
     if args.thread:
         config.update(thread=args.thread)
@@ -250,12 +439,15 @@ async def main_async(args):
         display.print_error("Invalid configuration: missing required fields")
         return
 
-    cookies = config.get_cookies()
-    cookie_manager = CookieManager()
-    cookie_manager.set_cookies(cookies)
+    urls = config.get_links()
+    if len(urls) != 1:
+        display.print_error(
+            "下载阶段一次只接受一个作品；多个作品请由 Agent 根据 crawl 清单逐个调用 download。"
+        )
+        return
 
-    if not cookie_manager.validate_cookies():
-        display.print_warning("Cookies may be invalid or incomplete")
+    if not await _ensure_authenticated_session(config, cookie_manager):
+        return
 
     database = None
     if config.get("database"):
@@ -264,8 +456,7 @@ async def main_async(args):
         await database.initialize()
         display.print_success("Database initialized")
 
-    urls = config.get_links()
-    display.print_info(f"Found {len(urls)} URL(s) to process")
+    display.print_info("Found 1 URL to process")
 
     all_results = []
     progress_config = config.get("progress", {}) or {}
@@ -276,27 +467,27 @@ async def main_async(args):
         # 默认静默控制台日志，下载完成后再恢复。
         set_console_log_level(logging.CRITICAL)
 
-    display.start_download_session(len(urls))
+    display.start_download_session(1)
     try:
-        for i, url in enumerate(urls, 1):
-            display.start_url(i, len(urls), url)
-
-            result = await _run_with_relogin(
-                lambda u=url: download_url(
-                    u,
-                    config,
-                    cookie_manager,
-                    database,
-                    progress_reporter=display,
-                ),
+        url = urls[0]
+        display.start_url(1, 1, url)
+        result = await _run_with_relogin(
+            lambda: download_url(
+                url,
+                config,
                 cookie_manager,
-                serve=False,
-            )
-            if result:
-                all_results.append(result)
-                display.complete_url(result)
-            else:
-                display.fail_url("下载失败或链接无效")
+                database,
+                progress_reporter=display,
+                single_work_only=True,
+            ),
+            cookie_manager,
+            serve=False,
+        )
+        if result:
+            all_results.append(result)
+            display.complete_url(result)
+        else:
+            display.fail_url("下载失败或链接无效")
     finally:
         display.stop_download_session()
         if database is not None:
@@ -398,8 +589,8 @@ async def _dispatch_notifications(config: ConfigLoader, total_result: Any, url_c
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Douyin Downloader - 抖音批量下载工具")
-    parser.add_argument("-u", "--url", action="append", help="Download URL(s)")
+    parser = argparse.ArgumentParser(description="抖音作品清单抓取与单作品媒体下载工具")
+    parser.add_argument("-u", "--url", help="Legacy single-work URL or aweme ID")
     parser.add_argument("-c", "--config", help="Config file path (default: config.yml)")
     parser.add_argument("-p", "--path", help="Save path")
     parser.add_argument("-t", "--thread", type=int, help="Thread count")
@@ -439,6 +630,26 @@ def main():
     except ImportError:
         __version__ = "2.0.0"
     parser.add_argument("--version", action="version", version=__version__)
+
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("status", help="验证本地登录态，不抓取也不下载")
+    commands.add_parser("login", help="打开浏览器登录并把 Cookie 保存在本地")
+
+    crawl_parser = commands.add_parser("crawl", help="按账号主页链接抓取完整作品清单")
+    crawl_parser.add_argument("target", help="抖音账号主页链接")
+    crawl_parser.add_argument(
+        "--data-dir",
+        default="data",
+        help="清单输出根目录（默认 data）",
+    )
+
+    download_parser = commands.add_parser("download", help="下载一个作品")
+    download_parser.add_argument("target", help="作品 ID、视频链接或图文链接")
+    download_parser.add_argument(
+        "--output",
+        dest="single_output",
+        help="媒体输出根目录（默认读取 config.yml）",
+    )
 
     args = parser.parse_args()
 

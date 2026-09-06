@@ -101,6 +101,15 @@ async def _execute_download(url: str, deps: "_ServerDeps") -> Dict[str, int]:
         gated_detail = UNSUPPORTED_URL_TYPE_DETAIL.get(str(parsed.get("type") or ""))
         if gated_detail:
             raise RuntimeError(gated_detail)
+        if parsed.get("type") not in {"video", "gallery"}:
+            raise RuntimeError(
+                "下载接口只接受一个视频或图文作品；账号主页应先通过 crawl 导出清单"
+            )
+
+        if not deps.cookie_manager.validate_cookies():
+            raise RuntimeError("登录态无效，未开始下载；请先完成登录")
+        if not await api_client.get_self_info():
+            raise RuntimeError("登录态在线校验未通过，未开始下载")
 
         downloader = DownloaderFactory.create(
             parsed["type"],
