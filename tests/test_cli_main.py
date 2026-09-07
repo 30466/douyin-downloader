@@ -217,6 +217,12 @@ def test_normalize_single_work_input_accepts_aweme_id():
     assert main_module._normalize_single_work_input(gallery_url) == gallery_url
 
 
+def test_crawl_rate_limit_caps_long_pagination_requests():
+    assert main_module._crawl_rate_limit(2) == 0.25
+    assert main_module._crawl_rate_limit(0.1) == 0.1
+    assert main_module._crawl_rate_limit("invalid") == 0.25
+
+
 @pytest.mark.asyncio
 async def test_crawl_command_rejects_account_name(monkeypatch, tmp_path):
     config = main_module.ConfigLoader(None)

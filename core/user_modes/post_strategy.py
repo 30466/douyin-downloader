@@ -12,6 +12,7 @@ logger = setup_logger("PostUserModeStrategy")
 
 _POST_PAGE_TIMEOUT_SECONDS = 45.0
 _POST_PAGE_SIZE = 20
+_FULL_CRAWL_RETRY_DELAYS = (15, 30, 45, 60, 90, 120)
 _PostPageResult = Tuple[List[Dict[str, Any]], bool]
 
 
@@ -45,13 +46,32 @@ class PostUserModeStrategy(BaseUserModeStrategy):
     api_method_name = "get_user_post"
 
     async def collect_items(self, sec_uid: str, user_info: Dict[str, Any]) -> List[Dict[str, Any]]:
+        self.last_collection_complete = False
         fetcher = getattr(self.downloader.api_client, self.api_method_name, None)
         if not callable(fetcher):
             logger.error("API client missing get_user_post")
             return []
 
+        if self.downloader.config.get("crawl_browser_first", False):
+            aweme_list: List[Dict[str, Any]] = []
+            self.downloader._progress_update_step(
+                "拉取作品列表", "完整清单使用浏览器滚动并拦截作品接口"
+            )
+            await self.downloader._recover_user_post_with_browser(
+                sec_uid,
+                user_info,
+                aweme_list,
+            )
+            if not aweme_list:
+                raise RuntimeError(
+                    "浏览器未捕获到作品列表，请确认页面加载完成或完成人工验证后重试"
+                )
+            self.last_collection_complete = True
+            return aweme_list
+
         aweme_list, pagination_restricted = await self._collect_api_items(sec_uid, user_info)
         if not pagination_restricted:
+            self.last_collection_complete = True
             return aweme_list
 
         self.downloader._progress_update_step("拉取作品列表", "分页受限，尝试浏览器回补")
@@ -74,6 +94,7 @@ class PostUserModeStrategy(BaseUserModeStrategy):
     async def _collect_api_items(self, sec_uid: str, user_info: Dict[str, Any]) -> _PostPageResult:
         aweme_list: List[Dict[str, Any]] = []
         max_cursor = raw_items_seen = page_number = candidate_count = 0
+        full_crawl_retry_index = 0
         number_limit = int(self.downloader.config.get("number", {}).get(self.mode_name, 0) or 0)
         time_boundary = self._time_boundary_for_config()
         self.downloader._progress_update_step("拉取作品列表", "分页抓取中")
@@ -93,7 +114,30 @@ class PostUserModeStrategy(BaseUserModeStrategy):
             page_items = self.select_items(page)
             raw_page_count = self._append_page_items(page, aweme_list)
             if raw_page_count == 0:
-                return aweme_list, self._empty_page_is_restricted(page, request_cursor)
+                restricted = self._empty_page_is_restricted(page, request_cursor)
+                if (
+                    restricted
+                    and self.downloader.config.get("crawl_full_list", False)
+                    and full_crawl_retry_index < len(_FULL_CRAWL_RETRY_DELAYS)
+                ):
+                    delay = _FULL_CRAWL_RETRY_DELAYS[full_crawl_retry_index]
+                    full_crawl_retry_index += 1
+                    page_number -= 1
+                    self.downloader._progress_update_step(
+                        "拉取作品列表",
+                        f"触发风控，等待 {delay} 秒后从当前游标继续",
+                    )
+                    logger.warning(
+                        "Full crawl page restricted at cursor=%s; retry=%s/%s delay_s=%s",
+                        request_cursor,
+                        full_crawl_retry_index,
+                        len(_FULL_CRAWL_RETRY_DELAYS),
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                return aweme_list, restricted
+            full_crawl_retry_index = 0
             raw_items_seen += raw_page_count
             candidate_count += self._count_page_candidates(page_items)
             has_more = bool(page.get("has_more", False))
@@ -188,16 +232,10 @@ class PostUserModeStrategy(BaseUserModeStrategy):
         if time_boundary_reached:
             return True, False
 
-        ended_early = raw_page_count >= _POST_PAGE_SIZE or self._profile_reports_more(
-            user_info, raw_items_seen
-        )
-        if ended_early and not limit_reached:
-            logger.warning(
-                "User post pagination may have ended early: fetched=%s, profile_count=%s",
-                raw_items_seen,
-                user_info.get("aweme_count"),
-            )
-        return True, ended_early and not limit_reached
+        # ``has_more=false`` is the endpoint's natural exhaustion signal.
+        # The profile's displayed aweme_count is only a presentation statistic
+        # and may be either higher or lower than the actual unique post list.
+        return True, False
 
     async def _request_post_page(
         self,
@@ -279,11 +317,3 @@ class PostUserModeStrategy(BaseUserModeStrategy):
             next_cursor,
         )
         return True
-
-    @staticmethod
-    def _profile_reports_more(user_info: Dict[str, Any], raw_items_seen: int) -> bool:
-        try:
-            profile_count = int(user_info.get("aweme_count") or 0)
-        except (TypeError, ValueError):
-            return False
-        return profile_count > raw_items_seen

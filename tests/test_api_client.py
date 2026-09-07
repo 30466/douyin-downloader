@@ -306,6 +306,110 @@ def test_browser_fallback_caps_warmup_wait(monkeypatch):
     assert client.pop_browser_post_stats() == {}
 
 
+def test_browser_cookie_payload_keeps_login_cookies_local_for_browser_reuse():
+    client = DouyinAPIClient(
+        {
+            "sessionid": "local-session",
+            "sid_tt": "local-sid",
+            "msToken": "local-token",
+        }
+    )
+
+    payload = {item["name"]: item["value"] for item in client._browser_cookie_payload()}
+
+    assert payload == {
+        "sessionid": "local-session",
+        "sid_tt": "local-sid",
+        "msToken": "local-token",
+    }
+
+
+def test_browser_login_detection_supports_redirect_and_login_modal():
+    class _Page:
+        def __init__(self, url, result):
+            self.url = url
+            self.result = result
+
+        async def evaluate(self, _expression):
+            return self.result
+
+    client = DouyinAPIClient({})
+
+    assert asyncio.run(
+        client._browser_page_requires_login(_Page("https://passport.douyin.com/", False))
+    )
+    assert asyncio.run(
+        client._browser_page_requires_login(_Page("https://www.douyin.com/user/x", True))
+    )
+    assert not asyncio.run(
+        client._browser_page_requires_login(_Page("https://www.douyin.com/user/x", False))
+    )
+
+
+def test_browser_auth_cookie_detection_uses_cookie_names_without_exposing_values():
+    class _Context:
+        def __init__(self, cookies):
+            self._cookies = cookies
+
+        async def cookies(self, _url):
+            return self._cookies
+
+    client = DouyinAPIClient({})
+
+    assert asyncio.run(
+        client._browser_has_auth_cookie(
+            _Context([{"name": "sessionid_ss", "value": "secret"}])
+        )
+    )
+    assert not asyncio.run(
+        client._browser_has_auth_cookie(_Context([{"name": "msToken", "value": "token"}]))
+    )
+
+
+def test_browser_fallback_scrolls_to_current_page_bottom():
+    class _Mouse:
+        def __init__(self):
+            self.move_args = None
+            self.wheel_args = None
+
+        async def move(self, x, y):
+            self.move_args = (x, y)
+
+        async def wheel(self, x, y):
+            self.wheel_args = (x, y)
+
+    class _Page:
+        def __init__(self):
+            self.expression = ""
+            self.mouse = _Mouse()
+
+        async def evaluate(self, expression):
+            self.expression = expression
+
+    page = _Page()
+    asyncio.run(DouyinAPIClient._scroll_to_page_bottom(page))
+
+    assert "scrollTo" in page.expression
+    assert "scrollHeight" in page.expression
+    assert page.mouse.move_args == (800, 700)
+    assert page.mouse.wheel_args == (0, 6000)
+
+
+def test_browser_fallback_prefers_profile_post_responses_over_dom_recommendations():
+    selected = DouyinAPIClient._select_browser_post_ids(
+        ["profile-1", "profile-2"],
+        ["profile-1", "recommendation-1", "recommendation-2"],
+    )
+
+    assert selected == ["profile-1", "profile-2"]
+
+
+def test_browser_fallback_rejects_dom_only_recommendation_ids():
+    selected = DouyinAPIClient._select_browser_post_ids([], ["recommendation-1"])
+
+    assert selected == []
+
+
 @pytest.mark.asyncio
 async def test_get_user_post_returns_normalized_dto(monkeypatch):
     client = DouyinAPIClient({"msToken": "token-1"})

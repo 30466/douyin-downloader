@@ -280,6 +280,36 @@ def test_user_post_browser_fallback_prefers_browser_aweme_items(tmp_path, monkey
     assert api_client.detail_calls == []
 
 
+def test_user_post_browser_fallback_trusts_profile_response_for_collaborative_work(
+    tmp_path, monkeypatch
+):
+    api_client = _FakeAPIClient()
+    api_client.browser_post_items = {
+        "222": _make_aweme(
+            "222",
+            author={"nickname": "collaborator", "sec_uid": "another-sec-uid"},
+        ),
+        "333": _make_aweme("333"),
+    }
+    downloader = _build_downloader(tmp_path, api_client, browser_enabled=True)
+
+    async def _always_true(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(downloader, "_should_download", _always_true)
+    monkeypatch.setattr(downloader, "_download_aweme_assets", _always_true)
+
+    result = asyncio.run(
+        downloader._download_user_post(
+            "sec_uid_x",
+            {"uid": "uid-1", "nickname": "tester", "aweme_count": 3},
+        )
+    )
+
+    assert result.total == 3
+    assert api_client.detail_calls == []
+
+
 def test_user_post_browser_fallback_expected_count_uses_number_limit(tmp_path, monkeypatch):
     api_client = _FakeAPIClient()
     downloader = _build_downloader(
@@ -305,6 +335,28 @@ def test_user_post_browser_fallback_expected_count_uses_number_limit(tmp_path, m
     assert result.total == 2
     assert api_client.browser_calls == 1
     assert api_client.browser_call_kwargs[0].get("expected_count") == 2
+
+
+def test_user_post_browser_fallback_ignores_profile_count_for_full_crawl(
+    tmp_path, monkeypatch
+):
+    api_client = _FakeAPIClient()
+    downloader = _build_downloader(tmp_path, api_client, browser_enabled=True)
+
+    async def _always_true(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(downloader, "_should_download", _always_true)
+    monkeypatch.setattr(downloader, "_download_aweme_assets", _always_true)
+
+    asyncio.run(
+        downloader._download_user_post(
+            "sec_uid_x",
+            {"uid": "uid-1", "nickname": "tester", "aweme_count": 1422},
+        )
+    )
+
+    assert api_client.browser_call_kwargs[0].get("expected_count") == 0
 
 
 def test_user_post_skips_pinned_before_number_limit(tmp_path, monkeypatch):

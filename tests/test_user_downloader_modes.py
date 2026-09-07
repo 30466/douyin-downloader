@@ -393,7 +393,7 @@ def test_user_downloader_rejects_mixed_self_collect_and_regular_modes(tmp_path, 
     assert downloader.api_client.collect_calls == 0
 
 
-def test_post_strategy_recovers_when_full_page_stops_with_capped_profile_count(
+def test_post_strategy_accepts_full_page_when_endpoint_reports_natural_end(
     tmp_path, monkeypatch
 ):
     downloader = _build_downloader(tmp_path, mode=["post"])
@@ -407,15 +407,14 @@ def test_post_strategy_recovers_when_full_page_stops_with_capped_profile_count(
         }
 
     async def _recover(_sec_uid, _user_info, aweme_list):
-        aweme_list.append(_make_aweme("recovered"))
+        raise AssertionError("has_more=false must not trigger browser recovery")
 
     monkeypatch.setattr(downloader.api_client, "get_user_post", _full_page)
     monkeypatch.setattr(downloader, "_recover_user_post_with_browser", _recover)
     strategy = downloader._get_mode_strategy("post")
     items = asyncio.run(strategy.collect_items("sec_uid_x", {"aweme_count": 20}))
 
-    assert len(items) == 21
-    assert items[-1]["aweme_id"] == "recovered"
+    assert len(items) == 20
 
 
 def test_post_strategy_times_out_stalled_page_and_recovers(tmp_path, monkeypatch):
@@ -489,7 +488,7 @@ def test_post_strategy_keeps_collected_items_when_recovery_detail_fails(tmp_path
     assert [item["aweme_id"] for item in items] == ["existing"]
 
 
-def test_post_strategy_browser_recovery_counts_filtered_media(tmp_path, monkeypatch):
+def test_post_strategy_does_not_override_natural_end_for_media_filter(tmp_path, monkeypatch):
     downloader = _build_downloader(tmp_path, mode=["post"])
     downloader.config._data["number"]["post"] = 2
     downloader.config._data["media_types"] = ["gallery"]
@@ -541,5 +540,5 @@ def test_post_strategy_browser_recovery_counts_filtered_media(tmp_path, monkeypa
     items = asyncio.run(strategy.collect_items("sec_uid_x", {"aweme_count": 20}))
     filtered = strategy.apply_filters(items)
 
-    assert browser_expected_counts == [0]
-    assert [item["aweme_id"] for item in filtered] == ["gallery-1", "gallery-2"]
+    assert browser_expected_counts == []
+    assert filtered == []

@@ -24,6 +24,7 @@ from core import (
 from storage import Database, FileManager
 from utils.logger import set_console_log_level, setup_logger
 from utils.notifier import build_notifier
+from utils.proxy import resolve_effective_proxy
 from utils.validators import is_short_url, normalize_short_url
 
 logger = setup_logger("CLI")
@@ -271,6 +272,15 @@ def _normalize_single_work_input(value: str) -> str:
     return target
 
 
+def _crawl_rate_limit(value: Any) -> float:
+    """Keep long creator pagination below Douyin's burst-sensitive threshold."""
+    try:
+        configured = float(value or 0)
+    except (TypeError, ValueError):
+        configured = 0
+    return min(configured, 0.25) if configured > 0 else 0.25
+
+
 async def _run_user_crawl_command(
     target: str,
     config: ConfigLoader,
@@ -280,7 +290,9 @@ async def _run_user_crawl_command(
 ):
     crawl_config = _clone_config(config)
     file_manager = FileManager(crawl_config.get("path") or "./Downloaded/")
-    rate_limiter = RateLimiter(max_per_second=float(crawl_config.get("rate_limit", 2) or 2))
+    rate_limiter = RateLimiter(
+        max_per_second=_crawl_rate_limit(crawl_config.get("rate_limit", 2))
+    )
     retry_handler = RetryHandler(max_retries=int(crawl_config.get("retry_times", 3) or 3))
     queue_manager = QueueManager(max_workers=1)
 
@@ -377,6 +389,10 @@ async def main_async(args):
 
     if args.path:
         config.update(path=args.path)
+
+    # Resolve the current system proxy in memory only. This lets CLI requests
+    # follow a running VPN without storing a machine-specific address in YAML.
+    config.update(proxy=resolve_effective_proxy(config.get("proxy")))
 
     cookies = config.get_cookies()
     cookie_manager = CookieManager("config/cookies.json")

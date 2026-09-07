@@ -56,13 +56,14 @@ class UserCrawler:
             aweme_id = str(item.get("aweme_id") or "").strip()
             if not aweme_id or aweme_id in works:
                 continue
-            works[aweme_id] = self._project_work(item, account=user_info)
+            works[aweme_id] = self._project_work(item)
 
         reported_count = self._positive_int(user_info.get("aweme_count"))
-        completed = reported_count == 0 or len(works) >= reported_count
+        completed = bool(getattr(strategy, "last_collection_complete", True))
+        count_matches_profile = reported_count == 0 or len(works) == reported_count
         generated_at = datetime.now(BEIJING_TZ).isoformat(timespec="seconds")
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "platform": "douyin",
             "generated_at": generated_at,
             "timezone": "Asia/Shanghai",
@@ -74,6 +75,8 @@ class UserCrawler:
                 "completed": completed,
                 "profile_reported_count": reported_count,
                 "exported_count": len(works),
+                "profile_count_matches": count_matches_profile,
+                "profile_count_delta": len(works) - reported_count if reported_count else 0,
             },
             "works": works,
         }
@@ -84,15 +87,15 @@ class UserCrawler:
         self.collector.config.update(
             mode=["post"],
             number=number,
+            crawl_full_list=True,
+            crawl_browser_first=False,
             start_time="",
             end_time="",
             media_types=["video", "gallery"],
             download_pinned=True,
         )
 
-    def _project_work(
-        self, item: Dict[str, Any], *, account: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def _project_work(self, item: Dict[str, Any]) -> Dict[str, Any]:
         aweme_id = str(item.get("aweme_id") or "")
         media_type = self.collector._detect_media_type(item)
         path_kind = "note" if media_type == "gallery" else "video"
@@ -108,6 +111,7 @@ class UserCrawler:
         video = item.get("video") if isinstance(item.get("video"), dict) else {}
         images = self.collector._iter_gallery_items(item)
         author = item.get("author") if isinstance(item.get("author"), dict) else {}
+        co_creators = self._project_co_creators(item)
 
         return {
             "selected": True,
@@ -120,10 +124,11 @@ class UserCrawler:
             "media_type": media_type,
             "is_pinned": self.collector._is_pinned_aweme(item),
             "author": {
-                "nickname": str(author.get("nickname") or account.get("nickname") or ""),
-                "uid": str(author.get("uid") or account.get("uid") or ""),
-                "sec_uid": str(author.get("sec_uid") or account.get("sec_uid") or ""),
+                "nickname": str(author.get("nickname") or ""),
+                "uid": str(author.get("uid") or ""),
+                "sec_uid": str(author.get("sec_uid") or ""),
             },
+            "co_creators": co_creators,
             "tags": self.collector._extract_tags(item),
             "mentions": self._extract_mentions(item),
             "statistics": {
@@ -140,6 +145,38 @@ class UserCrawler:
                 "height": self._positive_int(video.get("height")),
             },
         }
+
+    @classmethod
+    def _project_co_creators(cls, item: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Return the explicit, potentially multi-user Douyin co-creator list."""
+
+        cooperation = item.get("cooperation_info")
+        if not isinstance(cooperation, dict):
+            return []
+        values = cooperation.get("co_creators")
+        if not isinstance(values, list):
+            return []
+
+        projected: List[Dict[str, Any]] = []
+        seen = set()
+        for value in values:
+            if not isinstance(value, dict):
+                continue
+            creator = {
+                "nickname": str(value.get("nickname") or ""),
+                "uid": str(value.get("uid") or value.get("user_id") or ""),
+                "sec_uid": str(value.get("sec_uid") or value.get("sec_user_id") or ""),
+                "role_id": cls._positive_int(value.get("role_id")),
+                "role_title": str(value.get("role_title") or ""),
+                "invite_status": cls._positive_int(value.get("invite_status")),
+                "index": cls._positive_int(value.get("index")),
+            }
+            key = creator["sec_uid"] or creator["uid"] or creator["nickname"]
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            projected.append(creator)
+        return projected
 
     @staticmethod
     def _project_account(user_info: Dict[str, Any], *, fallback_sec_uid: str) -> Dict[str, Any]:
@@ -212,6 +249,9 @@ def _build_csv_text(works: Dict[str, Any]) -> str:
         "create_time",
         "media_type",
         "is_pinned",
+        "author_name",
+        "author_sec_uid",
+        "co_creators",
         "tags",
         "mentions",
         "play_count",
@@ -232,6 +272,7 @@ def _build_csv_text(works: Dict[str, Any]) -> str:
             continue
         statistics = work.get("statistics") if isinstance(work.get("statistics"), dict) else {}
         media = work.get("media") if isinstance(work.get("media"), dict) else {}
+        author = work.get("author") if isinstance(work.get("author"), dict) else {}
         writer.writerow(
             {
                 "selected": "true" if work.get("selected", True) else "false",
@@ -243,6 +284,9 @@ def _build_csv_text(works: Dict[str, Any]) -> str:
                 "create_time": work.get("create_time", 0),
                 "media_type": work.get("media_type", ""),
                 "is_pinned": "true" if work.get("is_pinned") else "false",
+                "author_name": author.get("nickname", ""),
+                "author_sec_uid": author.get("sec_uid", ""),
+                "co_creators": json.dumps(work.get("co_creators") or [], ensure_ascii=False),
                 "tags": json.dumps(work.get("tags") or [], ensure_ascii=False),
                 "mentions": json.dumps(work.get("mentions") or [], ensure_ascii=False),
                 "play_count": statistics.get("play", 0),

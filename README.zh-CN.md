@@ -60,6 +60,8 @@ _截图来自当前桌面端 `main` 构建；为保护隐私，界面内容使�
 | Docker 部署 | 提供 Dockerfile |
 | CI/CD | GitHub Actions 自动测试和 lint |
 
+主页作品数量、共创作者与接口返回口径的边界，见 [`docs/douyin-crawl-data-notes.md`](docs/douyin-crawl-data-notes.md)。
+
 ### 限制说明
 
 - 浏览器兜底当前仅针对 `post` 完整验证，`like/mix/music` 主要依赖 API 正常分页

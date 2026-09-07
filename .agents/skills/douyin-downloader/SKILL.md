@@ -13,6 +13,7 @@ description: "Operate the local douyin-downloader project with its two-stage wor
 2. 在每次抓取或下载工作流开始时运行 `./.venv/bin/python run.py status`。
 3. 登录态有效时直接复用本地 Cookie，不要重复登录。无效时先运行 `./.venv/bin/python run.py login`，待浏览器登录和在线校验完成后才能继续。
 4. Cookie 只保存在本机配置文件中。不要读取、显示、复制到提示词、终端摘要、清单或日志；不要展示浏览器网络请求中的 Cookie 和临时媒体 URL。
+5. `proxy` 为空时 CLI 会在运行时读取当前系统 HTTPS 代理；地址只存在于进程内，不写回配置。VPN 未提供系统代理时自动直连。
 
 ## 第一阶段：抓取账号清单
 
@@ -24,7 +25,7 @@ description: "Operate the local douyin-downloader project with its two-stage wor
 
 `crawl` 只接受用户已确认的抖音账号主页链接。不要按账号名称或抖音号调用搜索接口，也不要打开 Playwright 搜索页；抖音用户搜索经常触发验证码或中间页，无法稳定、安全地确定主页。用户只给名称时，请其提供主页链接。
 
-`crawl` 会请求完整 `post` 列表并输出：
+`crawl` 默认使用登录态 API 按游标多页抓取；遇到 403、异常空页或游标停滞时，在同一游标冷却重试。API 分页仍无法继续时，才启动项目自带的 Playwright 浏览器，滚动主页并拦截页面发出的 `post` 分页响应作回补与交叉确认。随后输出：
 
 ```text
 data/{账号名称}/{sec_uid}.json
@@ -40,8 +41,9 @@ JSON 顶层包含 `account`、`crawl` 和 `works`；`works` 是以 `aweme_id` �
 - `media_type`、`is_pinned`、`tags`、`mentions`
 - `statistics.play/like/comment/share/collect`
 - `media.image_count/duration_ms/width/height`
+- `author` 是唯一上传者；`co_creators` 来自 `cooperation_info.co_creators`，可以包含多个共创者。不要把 `relation_label.user_list` 或好友推荐字段当作共创者。
 
-`published_at` 是带 `+08:00` 时区的北京时间。`crawl.requested_all=true` 表示请求了全部作品；只有 `crawl.completed=true` 才能按账号资料页报告数量确认清单没有明显缺口。若为 `false`，先报告可能不完整并重试抓取，不要称为“全部作品”。
+`published_at` 是带 `+08:00` 时区的北京时间。`crawl.requested_all=true` 表示请求了全部作品；`crawl.completed=true` 表示分页自然结束。`profile_reported_count` 只是主页展示统计，`profile_count_matches` 和 `profile_count_delta` 仅供对照，不能用来判定完整性。若 `completed=false`，先报告分页可能不完整并重试抓取。
 
 ## 筛选清单
 
@@ -50,6 +52,7 @@ JSON 顶层包含 `account`、`crawl` 和 `works`；`works` 是以 `aweme_id` �
 - 保持原清单顺序并按 `aweme_id` 去重；先筛选，再应用用户指定的数量上限。
 - 不要覆盖用户编辑过的源 JSON/CSV。需要留存筛选结果时，另存新文件，并保留 `aweme_id`、标题及选择理由。
 - 如果用户只要求抓取、查看或筛选清单，到这里停止，不自动下载。
+- 主页显示数量与接口去重作品数量可能不一致；主页统计只用于对照，以分页接口实际返回并按 `aweme_id` 去重的作品为清单结果。不要为了凑主页统计数伪造记录，也不要因接口数量超过统计数自动删除作品。详细边界见 `docs/douyin-crawl-data-notes.md`。
 
 ## 第二阶段：下载一个作品
 
@@ -80,8 +83,9 @@ JSON 顶层包含 `account`、`crawl` 和 `works`；`works` 是以 `aweme_id` �
 ## 本地数据边界
 
 - `config/cookies.json`、本地 `config*.yml`、`data/` 和 `Downloaded/` 都视为用户本地数据，不提交到 Git。
-- 浏览器只负责取得或刷新登录态，以及列表接口确实受限时的现有回补流程；正常清单抓取和作品下载由本地 Python 客户端完成。
-- Playwright 只用于取得或刷新登录态，以及账号作品分页受限时回补作品 ID；不用于搜索账号名称。
+- 浏览器负责取得或刷新登录态，并在 API 分页受限时回补清单；单作品下载由本地 Python 客户端完成。
+- Playwright 抓取主页时拦截页面自身的作品接口 JSON，不从 DOM 文本猜测清单，也不用于搜索账号名称。
+- 浏览器出现“服务异常，请刷新”，或没有捕获到该主页的 `post` 分页响应时，本次回补必须判定失败；页面 DOM 还可能包含推荐作品 ID，不能把它们并入账号清单。
 - 第一阶段保存完整可筛选元数据；“不让 Cookie 进入对话上下文”不等于减少作品正文、标题、标签或统计字段。
 - 不在回答中粘贴整份真实作品清单。报告数量、筛选逻辑和本地文件路径即可。
 

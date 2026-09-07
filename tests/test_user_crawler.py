@@ -116,6 +116,8 @@ async def test_crawl_projects_filterable_metadata_without_downloading_or_transie
     assert collector.download_calls == 0
     assert collector.strategy.calls[0][0] == "sec-uid-1"
     assert collector.config.get("number")["post"] == 0
+    assert collector.config.get("crawl_full_list") is True
+    assert collector.config.get("crawl_browser_first") is False
     assert collector.config.get("start_time") == ""
     assert collector.config.get("end_time") == ""
     assert result["crawl"] == {
@@ -124,6 +126,8 @@ async def test_crawl_projects_filterable_metadata_without_downloading_or_transie
         "completed": True,
         "profile_reported_count": 1,
         "exported_count": 1,
+        "profile_count_matches": True,
+        "profile_count_delta": 0,
     }
 
     work = result["works"]["7600000000000000001"]
@@ -131,6 +135,8 @@ async def test_crawl_projects_filterable_metadata_without_downloading_or_transie
     assert work["description"] == "和 @CGT48 一起跳舞 #谭思慧"
     assert work["tags"] == ["谭思慧", "舞蹈"]
     assert work["mentions"] == ["CGT48", "mentioned-secret-id"]
+    assert work["author"]["nickname"] == "谭思慧在这"
+    assert work["co_creators"] == []
     assert work["statistics"]["play"] == 100
     assert work["media"] == {
         "image_count": 0,
@@ -147,7 +153,7 @@ async def test_crawl_projects_filterable_metadata_without_downloading_or_transie
 
 
 @pytest.mark.asyncio
-async def test_crawl_marks_possible_incomplete_export_from_profile_count():
+async def test_crawl_keeps_profile_count_as_non_authoritative_comparison():
     collector = _FakeCollector([_sample_item()], reported_count=2)
 
     result = await UserCrawler(collector).crawl(
@@ -155,7 +161,9 @@ async def test_crawl_marks_possible_incomplete_export_from_profile_count():
     )
 
     assert result["crawl"]["requested_all"] is True
-    assert result["crawl"]["completed"] is False
+    assert result["crawl"]["completed"] is True
+    assert result["crawl"]["profile_count_matches"] is False
+    assert result["crawl"]["profile_count_delta"] == -1
 
 
 @pytest.mark.asyncio
@@ -179,3 +187,55 @@ async def test_export_crawl_result_writes_json_and_standard_csv(tmp_path):
     assert rows[0]["aweme_id"] == "7600000000000000001"
     assert rows[0]["selected"] == "true"
     assert json.loads(rows[0]["tags"]) == ["谭思慧", "舞蹈"]
+    assert rows[0]["author_name"] == "谭思慧在这"
+    assert rows[0]["author_sec_uid"] == "sec-uid-1"
+    assert json.loads(rows[0]["co_creators"]) == []
+
+
+@pytest.mark.asyncio
+async def test_crawl_preserves_all_explicit_co_creators():
+    item = _sample_item()
+    item["author"] = {
+        "nickname": "CGT48",
+        "uid": "cgt-uid",
+        "sec_uid": "cgt-sec-uid",
+    }
+    item["cooperation_info"] = {
+        "co_creators": [
+            {
+                "nickname": "谭思慧在这",
+                "uid": "uid-1",
+                "sec_uid": "sec-uid-1",
+                "role_id": 13,
+                "role_title": "出镜",
+                "invite_status": 1,
+                "index": 0,
+            },
+            {
+                "nickname": "另一位共创者",
+                "uid": "co-uid",
+                "sec_uid": "co-sec-uid",
+                "role_id": 14,
+                "role_title": "策划",
+                "invite_status": 1,
+                "index": 1,
+            },
+        ]
+    }
+    item["relation_label"] = {
+        "user_list": [
+            {"nickname": "推荐用户", "uid": "recommend-uid", "sec_uid": "recommend-sec"}
+        ]
+    }
+
+    result = await UserCrawler(_FakeCollector([item])).crawl(
+        {"type": "user", "sec_uid": "sec-uid-1"}
+    )
+    work = result["works"]["7600000000000000001"]
+
+    assert work["author"]["nickname"] == "CGT48"
+    assert [(creator["nickname"], creator["role_title"]) for creator in work["co_creators"]] == [
+        ("谭思慧在这", "出镜"),
+        ("另一位共创者", "策划"),
+    ]
+    assert all(creator["nickname"] != "推荐用户" for creator in work["co_creators"])

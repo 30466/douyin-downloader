@@ -478,9 +478,9 @@ class UserDownloader(BaseDownloader):
             return
 
         number_limit = self.config.get("number", {}).get("post", 0)
-        # 在分页受限场景下，user_info.aweme_count 常常不可靠（经常只返回 20）
-        # 媒体筛选需要先拿到详情才能判断，不能用原始 ID 数提前截断。
-        expected_count = 0 if item_filter else int(number_limit or 0)
+        number_limit_int = int(number_limit or 0)
+        filtered_limited_crawl = item_filter is not None and number_limit_int > 0
+        expected_count = 0 if filtered_limited_crawl else number_limit_int
         if self._post_recovery_limit_reached(aweme_list, number_limit, item_filter):
             logger.info(
                 "Browser fallback skipped: number limit reached existing=%s limit=%s",
@@ -565,6 +565,7 @@ class UserDownloader(BaseDownloader):
                 self._progress_update_step("浏览器回补", f"补全详情 {index}/{total_missing}")
 
             detail = browser_aweme_items.get(str(aweme_id))
+            detail_from_profile_response = bool(detail)
             if not detail:
                 try:
                     await self.rate_limiter.acquire()
@@ -586,7 +587,11 @@ class UserDownloader(BaseDownloader):
                 continue
             author = detail.get("author", {}) if isinstance(detail, dict) else {}
             detail_sec_uid = author.get("sec_uid") if isinstance(author, dict) else None
-            if detail_sec_uid and str(detail_sec_uid) != str(sec_uid):
+            if (
+                not detail_from_profile_response
+                and detail_sec_uid
+                and str(detail_sec_uid) != str(sec_uid)
+            ):
                 logger.warning(
                     "Skip aweme_id=%s due to mismatched sec_uid (%s)",
                     aweme_id,

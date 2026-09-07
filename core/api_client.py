@@ -237,19 +237,11 @@ class DouyinAPIClient:
     BASE_URL = "https://www.douyin.com"
     LIVE_WEB_BASE_URL = "https://live.douyin.com"
     LIVE_REFLOW_BASE_URL = "https://webcast.amemv.com"
-    _BROWSER_COOKIE_BLOCKLIST = {
+    _BROWSER_AUTH_COOKIE_NAMES = {
         "sessionid",
         "sessionid_ss",
         "sid_tt",
         "sid_guard",
-        "uid_tt",
-        "uid_tt_ss",
-        "passport_auth_status",
-        "passport_auth_status_ss",
-        "passport_assist_user",
-        "passport_auth_mix_state",
-        "passport_mfa_token",
-        "login_time",
     }
 
     def __init__(
@@ -1668,17 +1660,26 @@ class DouyinAPIClient:
                     title[:200],
                     safe_log_url(getattr(page, "url", target_url)),
                 )
-                if "验证码" in title:
+                requires_verification = "验证码" in title
+                requires_login = await self._browser_page_requires_login(page)
+                if requires_verification or requires_login:
                     if headless:
                         logger.warning(
-                            "检测到验证码页面且当前为 headless 模式，无法人工验证。"
+                            "检测到登录或验证码页面且当前为 headless 模式，无法人工处理。"
                             "请将 browser_fallback.headless 设为 false。"
                         )
                         return []
-                    logger.warning("检测到验证码页面，请在浏览器中完成验证，程序会自动继续采集。")
-                    await self._wait_for_manual_verification(
-                        page, wait_timeout_seconds=wait_timeout_seconds
+                    logger.warning(
+                        "检测到登录或验证码页面，请在浏览器中完成扫码/验证；"
+                        "登录成功后程序会重新打开主页再开始采集。"
                     )
+                    ready = await self._wait_for_browser_login_or_verification(
+                        context,
+                        page,
+                        wait_timeout_seconds=wait_timeout_seconds,
+                    )
+                    if not ready:
+                        return []
                     if not page.is_closed():
                         try:
                             await page.goto(
@@ -1708,17 +1709,18 @@ class DouyinAPIClient:
                         if page.is_closed():
                             logger.warning("Browser page closed during scrolling")
                             break
-                        await page.mouse.wheel(0, 3800)
+                        await self._scroll_to_page_bottom(page)
                         await page.wait_for_timeout(1200)
 
-                        before = len(ids)
+                        before = len(post_api_ids) if post_api_ids else len(ids)
                         _merge(await self._extract_aweme_ids_from_page(page))
-                        if len(ids) == before:
+                        collected_count = len(post_api_ids) if post_api_ids else len(ids)
+                        if collected_count == before:
                             stable_rounds += 1
                         else:
                             stable_rounds = 0
 
-                        if expected_count > 0 and len(ids) >= expected_count:
+                        if expected_count > 0 and collected_count >= expected_count:
                             break
                         if expected_count <= 0 and stable_rounds >= idle_stop_rounds:
                             break
@@ -1738,12 +1740,7 @@ class DouyinAPIClient:
                 await context.close()
                 await browser.close()
 
-        selected_ids: List[str] = []
-        selected_seen: set[str] = set()
-        for aweme_id in post_api_ids + ids:
-            if aweme_id and aweme_id not in selected_seen:
-                selected_seen.add(aweme_id)
-                selected_ids.append(aweme_id)
+        selected_ids = self._select_browser_post_ids(post_api_ids, ids)
         self._browser_post_aweme_items = post_api_aweme_items
         self._browser_post_stats = {
             "merged_ids": len(ids),
@@ -1764,6 +1761,44 @@ class DouyinAPIClient:
         )
         return selected_ids
 
+    @staticmethod
+    def _select_browser_post_ids(post_api_ids: List[str], dom_ids: List[str]) -> List[str]:
+        """Only accept profile-scoped post responses; page HTML also contains recommendations."""
+        source = post_api_ids
+        selected: List[str] = []
+        seen: set[str] = set()
+        for aweme_id in source:
+            value = str(aweme_id or "")
+            if value and value not in seen:
+                seen.add(value)
+                selected.append(value)
+        return selected
+
+    @staticmethod
+    async def _scroll_to_page_bottom(page) -> None:
+        """Drive both Douyin's inner scroller and the document to the bottom."""
+        try:
+            await page.mouse.move(800, 700)
+            await page.mouse.wheel(0, 6000)
+        except Exception:
+            pass
+        try:
+            await page.evaluate(
+                """() => {
+                    const nodes = [document.scrollingElement, document.documentElement,
+                        document.body, ...document.querySelectorAll('main, [class*=scroll]')];
+                    for (const node of nodes) {
+                        if (node && node.scrollHeight > node.clientHeight) {
+                            node.scrollTop = node.scrollHeight;
+                        }
+                    }
+                    window.scrollTo(0, Math.max(document.body.scrollHeight,
+                        document.documentElement.scrollHeight));
+                }"""
+            )
+        except Exception:
+            pass
+
     def pop_browser_post_aweme_items(self) -> Dict[str, Dict[str, Any]]:
         items = self._browser_post_aweme_items
         self._browser_post_aweme_items = {}
@@ -1779,8 +1814,6 @@ class DouyinAPIClient:
         for name, value in self.cookies.items():
             if not name:
                 continue
-            if name in self._BROWSER_COOKIE_BLOCKLIST:
-                continue
             payload.append(
                 {
                     "name": str(name),
@@ -1789,6 +1822,60 @@ class DouyinAPIClient:
                 }
             )
         return payload
+
+    async def _browser_page_requires_login(self, page) -> bool:
+        try:
+            if "passport.douyin.com" in str(getattr(page, "url", "")):
+                return True
+            return bool(
+                await page.evaluate(
+                    """() => {
+                        const text = String(document.body?.innerText || "").slice(0, 8000);
+                        return /扫码登录|验证码登录|密码登录|登录后(?:即可|查看)/.test(text);
+                    }"""
+                )
+            )
+        except Exception:
+            return False
+
+    async def _browser_has_auth_cookie(self, context) -> bool:
+        try:
+            cookies = await context.cookies(self.BASE_URL)
+        except Exception:
+            return False
+        return any(
+            str(cookie.get("name") or "") in self._BROWSER_AUTH_COOKIE_NAMES
+            and bool(cookie.get("value"))
+            for cookie in cookies
+            if isinstance(cookie, dict)
+        )
+
+    async def _wait_for_browser_login_or_verification(
+        self,
+        context,
+        page,
+        *,
+        wait_timeout_seconds: int,
+    ) -> bool:
+        deadline = asyncio.get_running_loop().time() + max(30, int(wait_timeout_seconds))
+        while asyncio.get_running_loop().time() < deadline:
+            if page.is_closed():
+                logger.warning("Browser page closed while waiting for login or verification")
+                return False
+            title = ""
+            try:
+                title = await page.title()
+            except Exception:
+                pass
+            requires_login = await self._browser_page_requires_login(page)
+            has_auth_cookie = await self._browser_has_auth_cookie(context)
+            if "验证码" not in title and not requires_login and has_auth_cookie:
+                logger.warning("浏览器登录/验证已完成，重新打开账号主页。")
+                return True
+            await page.wait_for_timeout(1000)
+
+        logger.warning("等待浏览器登录/验证超时（%ss），本次不开始采集。", wait_timeout_seconds)
+        return False
 
     async def _extract_aweme_ids_from_page(self, page) -> List[str]:
         script = """
