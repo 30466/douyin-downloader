@@ -218,6 +218,31 @@ class UserCrawler:
         return max(0, number)
 
 
+def _reserve_snapshot_paths(output_dir: Path, account_id: str, saved_at: datetime):
+    stamp = saved_at.strftime("%Y%m%d_%H%M%S_") + f"{saved_at.microsecond // 1000:03d}"
+    index = 0
+    while True:
+        stem = f"{account_id}_{stamp}" + (f"_{index}" if index else "")
+        json_path = output_dir / f"{stem}.json"
+        csv_path = output_dir / f"{stem}.csv"
+        index += 1
+        try:
+            with json_path.open("x", encoding="utf-8"):
+                pass
+        except FileExistsError:
+            continue
+        try:
+            with csv_path.open("x", encoding="utf-8"):
+                pass
+        except FileExistsError:
+            json_path.unlink()
+            continue
+        except OSError:
+            json_path.unlink()
+            raise
+        return json_path, csv_path
+
+
 async def export_crawl_result(
     result: Dict[str, Any], output_root: Path
 ) -> CrawlExportPaths:
@@ -227,8 +252,11 @@ async def export_crawl_result(
     output_dir = output_root / nickname
     await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
 
-    json_path = output_dir / f"{sec_uid}.json"
-    csv_path = output_dir / f"{sec_uid}.csv"
+    saved_at = datetime.now(BEIJING_TZ)
+    json_path, csv_path = await asyncio.to_thread(
+        _reserve_snapshot_paths, output_dir, sec_uid, saved_at
+    )
+    result = {**result, "generated_at": saved_at.isoformat(timespec="milliseconds")}
     works = result.get("works") if isinstance(result.get("works"), dict) else {}
 
     json_text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"

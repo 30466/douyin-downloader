@@ -60,6 +60,8 @@ _截图来自当前桌面端 `main` 构建；为保护隐私，界面内容使�
 | Docker 部署 | 提供 Dockerfile |
 | CI/CD | GitHub Actions 自动测试和 lint |
 
+第一阶段账号数据导出保存为 `data/{作者昵称}/{sec_uid}_{保存时间}.json` 和 `.csv`。保存时间是本次写入文件的北京时间，格式为 `YYYYMMDD_HHmmss_SSS`（毫秒）。同批 JSON/CSV 时间一致，重名时追加序号，每次新增快照并保留历史文件，便于新旧对比。
+
 主页作品数量、共创作者与接口返回口径的边界，见 [`docs/douyin-crawl-data-notes.md`](docs/douyin-crawl-data-notes.md)。
 
 ### 限制说明

@@ -176,8 +176,9 @@ async def test_export_crawl_result_writes_json_and_standard_csv(tmp_path):
     paths = await export_crawl_result(result, tmp_path / "data")
 
     assert paths.count == 1
-    assert paths.json_path == tmp_path / "data" / "谭思慧在这" / "sec-uid-1.json"
-    assert paths.csv_path == tmp_path / "data" / "谭思慧在这" / "sec-uid-1.csv"
+    assert paths.json_path.parent == tmp_path / "data" / "谭思慧在这"
+    assert paths.json_path.stem.startswith("sec-uid-1_")
+    assert paths.csv_path.stem == paths.json_path.stem
     saved = json.loads(paths.json_path.read_text(encoding="utf-8"))
     assert saved["works"]["7600000000000000001"]["selected"] is True
 
@@ -239,3 +240,33 @@ async def test_crawl_preserves_all_explicit_co_creators():
         ("另一位共创者", "策划"),
     ]
     assert all(creator["nickname"] != "推荐用户" for creator in work["co_creators"])
+
+
+@pytest.mark.asyncio
+async def test_repeated_exports_preserve_previous_snapshot(tmp_path):
+    result = {"account": {"nickname": "creator", "sec_uid": "sec-1"}, "works": {}}
+    first = await export_crawl_result(result, tmp_path)
+    original = first.json_path.read_bytes(), first.csv_path.read_bytes()
+    second = await export_crawl_result(result, tmp_path)
+    assert first.json_path != second.json_path
+    assert (first.json_path.read_bytes(), first.csv_path.read_bytes()) == original
+    saved = json.loads(second.json_path.read_text(encoding="utf-8"))
+    from datetime import datetime
+    stamp = datetime.fromisoformat(saved["generated_at"]).strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    assert second.json_path.stem.startswith(f"sec-1_{stamp}")
+
+
+def test_snapshot_name_collision_preserves_existing_files(tmp_path):
+    from datetime import datetime
+
+    from core.user_crawler import BEIJING_TZ, _reserve_snapshot_paths
+    saved_at = datetime(2026, 10, 23, 0, 1, 2, 3000, tzinfo=BEIJING_TZ)
+    existing = tmp_path / "123_20261023_000102_003.csv"
+    existing.write_text("old CSV")
+    first = _reserve_snapshot_paths(tmp_path, "123", saved_at)
+    first[0].write_text("old JSON")
+    second = _reserve_snapshot_paths(tmp_path, "123", saved_at)
+    assert first[0].stem == "123_20261023_000102_003_1"
+    assert second[0].stem == "123_20261023_000102_003_2"
+    assert existing.read_text() == "old CSV"
+    assert first[0].read_text() == "old JSON"

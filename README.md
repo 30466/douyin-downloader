@@ -190,10 +190,14 @@ not written to exported lists.
 python run.py crawl "https://www.douyin.com/user/MS4wLjABAAAAxxxx" --data-dir data
 ```
 
-This writes `data/{creator}/{sec_uid}.json` and `.csv` without downloading
+This writes `data/{creator}/{sec_uid}_{saved_at}.json` and `.csv` without downloading
 media. The list contains stable work IDs, title/body, publish time, tags,
 mentions, media type, dimensions and engagement statistics. It deliberately
 does not contain Cookie values or expiring CDN media URLs.
+
+`saved_at` is the Beijing time at file save (`YYYYMMDD_HHmmss_SSS`, milliseconds).
+JSON/CSV share a timestamp. Every export creates a new snapshot; collisions add
+a numeric suffix so existing files are preserved.
 
 `crawl` accepts a confirmed Douyin creator profile URL only. Account-name and
 Douyin-ID search are intentionally unsupported because the web search flow can
