@@ -1,6 +1,8 @@
-# 抖音作品清单抓取与单作品下载
+# 抖音作品清单抓取与单作品下载 · 纯浏览器自动化抓取版
 
-**当前分支 `main`** · [查看 API 优先、浏览器回补版](https://github.com/30466/douyin-downloader/tree/codex/api-browser)
+**主分支 `main` 采用纯浏览器自动化抓取账号作品清单。** 登录检查和账号资料查询完成后，`crawl` 直接打开可见浏览器，自动滚动主页并收集作品，跳过客户端 API 分页和重试等待。
+
+如需先通过 API 分页、受限时再打开浏览器，请使用 [`codex/api-browser` 分支](https://github.com/30466/douyin-downloader/tree/codex/api-browser)。
 
 这个分支基于 [jiji262/douyin-downloader](https://github.com/jiji262/douyin-downloader) 修改，主要提供两个命令。
 

@@ -1,6 +1,10 @@
-# Douyin Downloader
+# Douyin Downloader · 纯浏览器自动化抓取版
 
-[中文使用指南](README.zh-CN.md) · **main** · [API-first version with browser fallback](https://github.com/30466/douyin-downloader/tree/codex/api-browser)
+**主分支 `main` 采用纯浏览器自动化抓取账号作品清单。** 登录检查和账号资料查询完成后，`crawl` 直接打开可见浏览器，自动滚动主页并收集作品，跳过客户端 API 分页和重试等待。
+
+[中文使用指南](README.zh-CN.md) · [API 优先、浏览器回补版](https://github.com/30466/douyin-downloader/tree/codex/api-browser)
+
+**The default branch (`main`) uses browser-only automation for post listings.** After session and profile checks, `crawl` opens a visible browser and scrolls the profile without first trying direct API pagination.
 
 This fork of [jiji262/douyin-downloader](https://github.com/jiji262/douyin-downloader) has two main commands. Use `crawl` to export a creator’s posts as JSON and CSV. Use `download` to save one video or photo post. If you already have a post URL, skip the export.
 
