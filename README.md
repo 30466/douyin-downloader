@@ -1,15 +1,11 @@
-# Douyin Downloader · API 优先、浏览器回补版
+# Douyin Downloader · API-First Post Collection with Browser Fallback
 
-**当前分支 `codex/api-browser`** · [中文使用指南](README.zh-CN.md)
+**Current branch** `codex/api-browser` · [Simplified Chinese guide](README.zh-CN.md)
 
-| 分支 | `crawl` 如何抓取账号作品清单 |
+| Branch | How `crawl` collects posts |
 | --- | --- |
-| [main](https://github.com/30466/douyin-downloader/tree/main)（默认） | **纯浏览器自动化**。登录检查和账号资料查询后，直接打开可见浏览器，自动滚动主页采集作品。 |
-| [codex/api-browser](https://github.com/30466/douyin-downloader/tree/codex/api-browser)（当前） | **API 优先，浏览器回补**。先由客户端分页请求作品列表，遇到受限空页会等待重试，分页仍受限时默认打开浏览器回补。 |
-
-两个分支都用 `download` 下载单个视频或图文作品。
-
-**Current branch: `codex/api-browser`** — API-first listing with browser fallback. The default branch uses a visible browser from the start of post collection.
+| [main](https://github.com/30466/douyin-downloader/tree/main) (default) | After checking the session and fetching profile details, the app opens a visible browser and scrolls the profile to collect posts. |
+| [codex/api-browser](https://github.com/30466/douyin-downloader/tree/codex/api-browser) (current) | The client requests posts through the API first. It retries restricted empty pages and opens a browser by default if pagination remains blocked. |
 
 This fork of [jiji262/douyin-downloader](https://github.com/jiji262/douyin-downloader) has two main commands. Use `crawl` to export a creator’s posts as JSON and CSV. Use `download` to save one video or photo post. If you already have a post URL, skip the export.
 
