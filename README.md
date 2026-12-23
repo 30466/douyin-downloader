@@ -19,8 +19,29 @@ cd douyin-downloader
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt playwright
-python -m playwright install chromium
 ```
+
+### Check Playwright and Chromium
+
+Run these commands from the repository root after installing the Python dependencies. The check opens a temporary window, displays `Browser OK` and prints the expected executable, actual executable and browser version. It needs a desktop and uses no account data or network access.
+
+```bash
+python -m playwright --version
+python tools/browser_runtime.py
+```
+
+If no cached browser works, or an upgrade causes compatibility problems, install the full Chromium build for this Playwright version and check again.
+
+```bash
+python -m playwright install chromium
+python tools/browser_runtime.py
+```
+
+The launcher tries the matching build first, then other full Chromium builds in the active Playwright cache, newest revision first. Only launch failures trigger another attempt. It never installs a browser automatically or uses system Chrome. Shared executables keep project login data separate. Compatibility across revisions is not guaranteed.
+
+Default caches are `~/Library/Caches/ms-playwright` (macOS), `~/.cache/ms-playwright` (Linux) and `%USERPROFILE%\AppData\Local\ms-playwright` (Windows). For an isolated cache set `PLAYWRIGHT_BROWSERS_PATH` to the same absolute directory during installation, checks and normal use. On Linux, missing libraries may require `python -m playwright install --with-deps chromium` with administrator privileges.
+
+### Login
 
 In an existing checkout, activate the environment with `source .venv/bin/activate` and run `python run.py status`. If your session is valid, skip login. Otherwise sign in through the browser and check the session.
 
