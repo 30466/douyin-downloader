@@ -305,6 +305,36 @@ def test_browser_fallback_caps_warmup_wait(monkeypatch):
     assert stats["selected_ids"] == 0
     assert client.pop_browser_post_stats() == {}
 
+    class Response:
+        def __init__(self, uid, index):
+            self.url = f"https://www.douyin.com/aweme/v1/web/aweme/post/?sec_user_id={uid}"
+            self.index = index
+
+        async def json(self):
+            return {
+                "status_code": 0,
+                "has_more": int(self.index < 5),
+                "aweme_list": [{"aweme_id": str(self.index)}],
+            }
+
+    async def goto(*args, **kwargs):
+        page._response_handler(Response("other", 9))
+        page._response_handler(Response("sec_uid_x", 0))
+        await asyncio.sleep(0)
+
+    async def scroll(_page):
+        page.wait_calls += 1
+        page._response_handler(Response("sec_uid_x", page.wait_calls))
+        await asyncio.sleep(0)
+
+    page.wait_calls = 0
+    page.goto = goto
+    monkeypatch.setattr(client, "_scroll_to_page_bottom", scroll)
+    monkeypatch.setattr(page, "wait_for_timeout", lambda ms: asyncio.sleep(0))
+    ids = asyncio.run(client.collect_user_post_ids_via_browser("sec_uid_x", idle_rounds=2))
+    assert ids == list("012345")
+    assert client.pop_browser_post_stats()["completed"] == 1
+
 
 def test_browser_cookie_payload_keeps_login_cookies_local_for_browser_reuse():
     client = DouyinAPIClient(

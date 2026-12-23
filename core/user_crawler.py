@@ -88,7 +88,6 @@ class UserCrawler:
             mode=["post"],
             number=number,
             crawl_full_list=True,
-            crawl_browser_first=False,
             start_time="",
             end_time="",
             media_types=["video", "gallery"],

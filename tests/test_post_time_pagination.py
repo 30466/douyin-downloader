@@ -137,54 +137,23 @@ def _strategy(
     return PostUserModeStrategy(downloader), downloader
 
 
-def test_full_crawl_retries_same_cursor_after_temporary_restriction(monkeypatch):
-    first_page = [_item(str(index), 300 - index) for index in range(20)]
-    calls = []
+def test_full_crawl_only_uses_visible_browser():
+    for completed in (False, True):
+        strategy, downloader = _strategy({}, start="", end="", full_crawl=True)
+        downloader.config.update(browser_fallback={"enabled": False, "headless": True})
 
-    async def _temporary_restriction(_sec_uid, max_cursor=0, count=20):
-        calls.append(max_cursor)
-        if max_cursor == 0:
-            return _page(first_page, next_cursor=1)
-        if calls.count(1) == 1:
-            return {
-                "items": [],
-                "has_more": False,
-                "max_cursor": 0,
-                "status_code": 0,
-            }
-        return _page([_item("last", 100)], next_cursor=1, has_more=False)
+        async def collect(uid, **kwargs):
+            assert uid == "sec" and kwargs["headless"] is False
+            return ["browser"]
 
-    strategy, downloader = _strategy(
-        {},
-        start="",
-        end="",
-        full_crawl=True,
-    )
-    downloader.api_client.get_user_post = _temporary_restriction
-    monkeypatch.setattr(
-        "core.user_modes.post_strategy._FULL_CRAWL_RETRY_DELAYS",
-        (0,),
-    )
-
-    items = asyncio.run(strategy.collect_items("sec", {"aweme_count": 21}))
-
-    assert calls == [0, 1, 1]
-    assert len(items) == 21
-
-
-def test_crawl_browser_first_skips_direct_post_api():
-    strategy, downloader = _strategy({}, start="", end="", full_crawl=True)
-    downloader.config.update(crawl_browser_first=True)
-
-    async def _recover(_sec_uid, _user_info, items):
-        items.extend([_item("browser-1", 300), _item("browser-2", 200)])
-
-    downloader._recover_user_post_with_browser = _recover
-    items = asyncio.run(strategy.collect_items("sec", {"aweme_count": 999}))
-
-    assert [item["aweme_id"] for item in items] == ["browser-1", "browser-2"]
-    assert downloader.api_client.calls == []
-    assert strategy.last_collection_complete is True
+        client = downloader.api_client
+        client.collect_user_post_ids_via_browser = collect
+        client.pop_browser_post_aweme_items = lambda: {"browser": _item("browser", 300)}
+        client.pop_browser_post_stats = lambda: {"completed": completed}
+        items = asyncio.run(strategy.collect_items("sec", {"aweme_count": 1}))
+        assert items[0]["aweme_id"] == "browser"
+        assert client.calls == []
+        assert strategy.last_collection_complete is completed
 
 
 def test_post_stops_after_old_confirmation_page_without_browser_recovery():

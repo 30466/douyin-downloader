@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import aiohttp
 
@@ -1549,6 +1549,7 @@ class DouyinAPIClient:
         post_api_ids: List[str] = []
         post_api_seen: set[str] = set()
         post_api_aweme_items: Dict[str, Dict[str, Any]] = {}
+        completed = False
         post_api_page_hits = 0
         self._browser_post_aweme_items = {}
         self._browser_post_stats = {}
@@ -1560,7 +1561,7 @@ class DouyinAPIClient:
                     ids.append(aweme_id)
 
         logger.warning(
-            "API翻页受限，启动浏览器兜底采集：target=%s expected_count=%s "
+            "启动浏览器采集：target=%s expected_count=%s "
             "headless=%s max_scrolls=%s idle_rounds=%s timeout_s=%s",
             safe_log_url(target_url),
             expected_count,
@@ -1608,16 +1609,21 @@ class DouyinAPIClient:
             pending_response_tasks: List[asyncio.Task] = []
 
             async def _handle_response(response):
-                nonlocal post_api_page_hits
+                nonlocal post_api_page_hits, completed
                 url = response.url or ""
                 if "/aweme/v1/web/aweme/post/" not in url:
+                    return
+                query = parse_qs(urlsplit(url).query)
+                if query.get("sec_user_id") != [sec_uid]:
                     return
                 try:
                     data = await response.json()
                 except Exception:
                     return
                 aweme_items = data.get("aweme_list") if isinstance(data, dict) else None
-                if isinstance(aweme_items, list):
+                if isinstance(aweme_items, list) and data.get("status_code") == 0:
+                    if aweme_items and data.get("has_more") in (0, "0"):
+                        completed = True
                     post_api_page_hits += 1
                     extracted: List[str] = []
                     for item in aweme_items:
@@ -1660,6 +1666,7 @@ class DouyinAPIClient:
                     title[:200],
                     safe_log_url(getattr(page, "url", target_url)),
                 )
+                await self._dismiss_save_login(page)
                 requires_verification = "验证码" in title
                 requires_login = await self._browser_page_requires_login(page)
                 if requires_verification or requires_login:
@@ -1696,8 +1703,8 @@ class DouyinAPIClient:
                         if page.is_closed():
                             logger.warning("Browser page closed during warmup")
                             break
-                        _merge(await self._extract_aweme_ids_from_page(page))
-                        if ids:
+                        await self._dismiss_save_login(page)
+                        if post_api_ids:
                             break
                         await page.wait_for_timeout(1000)
 
@@ -1709,12 +1716,20 @@ class DouyinAPIClient:
                         if page.is_closed():
                             logger.warning("Browser page closed during scrolling")
                             break
+                        await self._dismiss_save_login(page)
+                        if await self._browser_page_requires_login(page):
+                            print("请在浏览器中完成登录或手机验证", flush=True)
+                            if headless or not await self._wait_for_browser_login_or_verification(
+                                context, page, wait_timeout_seconds=wait_timeout_seconds
+                            ):
+                                break
+                            stable_rounds = 0
+                        if completed:
+                            break
+                        before = len(post_api_ids)
                         await self._scroll_to_page_bottom(page)
                         await page.wait_for_timeout(1200)
-
-                        before = len(post_api_ids) if post_api_ids else len(ids)
-                        _merge(await self._extract_aweme_ids_from_page(page))
-                        collected_count = len(post_api_ids) if post_api_ids else len(ids)
+                        collected_count = len(post_api_ids)
                         if collected_count == before:
                             stable_rounds += 1
                         else:
@@ -1743,6 +1758,7 @@ class DouyinAPIClient:
         selected_ids = self._select_browser_post_ids(post_api_ids, ids)
         self._browser_post_aweme_items = post_api_aweme_items
         self._browser_post_stats = {
+            "completed": int(completed),
             "merged_ids": len(ids),
             "post_api_ids": len(post_api_ids),
             "selected_ids": len(selected_ids),
@@ -1823,6 +1839,20 @@ class DouyinAPIClient:
             )
         return payload
 
+    @staticmethod
+    async def _dismiss_save_login(page):
+        if not hasattr(page, "locator"):
+            return
+        dialog = page.locator('[role="dialog"]:visible, [aria-modal="true"]:visible').filter(
+            has_text=re.compile(r"保存(?:此|该|你的|您的)?(?:登录|登陆|账号|帐号|登录账号)信息|是否保存这个信息")
+        )
+        cancel = dialog.get_by_text("取消", exact=True)
+        if await cancel.count() == 1 and await cancel.is_visible():
+            try:
+                await cancel.click(timeout=1500)
+            except Exception:
+                logger.warning("未能取消保存登录信息，请在浏览器中点击取消")
+
     async def _browser_page_requires_login(self, page) -> bool:
         try:
             if "passport.douyin.com" in str(getattr(page, "url", "")):
@@ -1831,7 +1861,7 @@ class DouyinAPIClient:
                 await page.evaluate(
                     """() => {
                         const text = String(document.body?.innerText || "").slice(0, 8000);
-                        return /扫码登录|验证码登录|密码登录|登录后(?:即可|查看)/.test(text);
+                        return /扫码登录|验证码登录|手机验证|短信验证|密码登录|登录后(?:即可|查看)/.test(text);
                     }"""
                 )
             )
@@ -1867,6 +1897,7 @@ class DouyinAPIClient:
                 title = await page.title()
             except Exception:
                 pass
+            await self._dismiss_save_login(page)
             requires_login = await self._browser_page_requires_login(page)
             has_auth_cookie = await self._browser_has_auth_cookie(context)
             if "验证码" not in title and not requires_login and has_auth_cookie:

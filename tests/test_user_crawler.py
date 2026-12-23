@@ -117,7 +117,6 @@ async def test_crawl_projects_filterable_metadata_without_downloading_or_transie
     assert collector.strategy.calls[0][0] == "sec-uid-1"
     assert collector.config.get("number")["post"] == 0
     assert collector.config.get("crawl_full_list") is True
-    assert collector.config.get("crawl_browser_first") is False
     assert collector.config.get("start_time") == ""
     assert collector.config.get("end_time") == ""
     assert result["crawl"] == {

@@ -329,12 +329,15 @@ async def _run_user_crawl_command(
             display.print_error("无法创建账号作品列表抓取器。")
             return None
 
+        display.print_info("正在打开浏览器抓取作品，如出现手机验证请在窗口中完成。")
         result = await UserCrawler(collector).crawl(parsed)
         paths = await export_crawl_result(result, output_root)
         account = result.get("account", {})
         display.print_success(
             f"作品清单已保存：{account.get('nickname', 'unknown')} / {paths.count} 条"
         )
+        if result.get("crawl", {}).get("completed") is False:
+            display.print_warning("未确认翻到末页，已保存的作品清单可能不完整。")
         display.print_info(f"JSON: {paths.json_path.resolve()}")
         display.print_info(f"CSV: {paths.csv_path.resolve()}")
         return paths

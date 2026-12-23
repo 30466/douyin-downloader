@@ -12,7 +12,6 @@ logger = setup_logger("PostUserModeStrategy")
 
 _POST_PAGE_TIMEOUT_SECONDS = 45.0
 _POST_PAGE_SIZE = 20
-_FULL_CRAWL_RETRY_DELAYS = (15, 30, 45, 60, 90, 120)
 _PostPageResult = Tuple[List[Dict[str, Any]], bool]
 
 
@@ -47,27 +46,27 @@ class PostUserModeStrategy(BaseUserModeStrategy):
 
     async def collect_items(self, sec_uid: str, user_info: Dict[str, Any]) -> List[Dict[str, Any]]:
         self.last_collection_complete = False
+        if self.downloader.config.get("crawl_full_list", False):
+            client = self.downloader.api_client
+            cfg = self.downloader.config.get("browser_fallback", {}) or {}
+            ids = await client.collect_user_post_ids_via_browser(
+                sec_uid,
+                headless=False,
+                max_scrolls=int(cfg.get("max_scrolls") or 240),
+                idle_rounds=int(cfg.get("idle_rounds") or 8),
+                wait_timeout_seconds=int(cfg.get("wait_timeout_seconds") or 600),
+            )
+            items = client.pop_browser_post_aweme_items()
+            stats = client.pop_browser_post_stats()
+            if not ids or any(key not in items for key in ids):
+                raise RuntimeError("浏览器未取得有效作品清单，请检查主页加载或手机验证状态")
+            self.last_collection_complete = bool(stats.get("completed"))
+            return [items[key] for key in ids]
+
         fetcher = getattr(self.downloader.api_client, self.api_method_name, None)
         if not callable(fetcher):
             logger.error("API client missing get_user_post")
             return []
-
-        if self.downloader.config.get("crawl_browser_first", False):
-            aweme_list: List[Dict[str, Any]] = []
-            self.downloader._progress_update_step(
-                "拉取作品列表", "完整清单使用浏览器滚动并拦截作品接口"
-            )
-            await self.downloader._recover_user_post_with_browser(
-                sec_uid,
-                user_info,
-                aweme_list,
-            )
-            if not aweme_list:
-                raise RuntimeError(
-                    "浏览器未捕获到作品列表，请确认页面加载完成或完成人工验证后重试"
-                )
-            self.last_collection_complete = True
-            return aweme_list
 
         aweme_list, pagination_restricted = await self._collect_api_items(sec_uid, user_info)
         if not pagination_restricted:
@@ -94,7 +93,6 @@ class PostUserModeStrategy(BaseUserModeStrategy):
     async def _collect_api_items(self, sec_uid: str, user_info: Dict[str, Any]) -> _PostPageResult:
         aweme_list: List[Dict[str, Any]] = []
         max_cursor = raw_items_seen = page_number = candidate_count = 0
-        full_crawl_retry_index = 0
         number_limit = int(self.downloader.config.get("number", {}).get(self.mode_name, 0) or 0)
         time_boundary = self._time_boundary_for_config()
         self.downloader._progress_update_step("拉取作品列表", "分页抓取中")
@@ -115,29 +113,7 @@ class PostUserModeStrategy(BaseUserModeStrategy):
             raw_page_count = self._append_page_items(page, aweme_list)
             if raw_page_count == 0:
                 restricted = self._empty_page_is_restricted(page, request_cursor)
-                if (
-                    restricted
-                    and self.downloader.config.get("crawl_full_list", False)
-                    and full_crawl_retry_index < len(_FULL_CRAWL_RETRY_DELAYS)
-                ):
-                    delay = _FULL_CRAWL_RETRY_DELAYS[full_crawl_retry_index]
-                    full_crawl_retry_index += 1
-                    page_number -= 1
-                    self.downloader._progress_update_step(
-                        "拉取作品列表",
-                        f"触发风控，等待 {delay} 秒后从当前游标继续",
-                    )
-                    logger.warning(
-                        "Full crawl page restricted at cursor=%s; retry=%s/%s delay_s=%s",
-                        request_cursor,
-                        full_crawl_retry_index,
-                        len(_FULL_CRAWL_RETRY_DELAYS),
-                        delay,
-                    )
-                    await asyncio.sleep(delay)
-                    continue
                 return aweme_list, restricted
-            full_crawl_retry_index = 0
             raw_items_seen += raw_page_count
             candidate_count += self._count_page_candidates(page_items)
             has_more = bool(page.get("has_more", False))

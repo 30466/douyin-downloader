@@ -25,7 +25,7 @@ description: "Operate the local douyin-downloader project with its two-stage wor
 
 `crawl` 只接受用户已确认的抖音账号主页链接。不要按账号名称或抖音号调用搜索接口，也不要打开 Playwright 搜索页；抖音用户搜索经常触发验证码或中间页，无法稳定、安全地确定主页。用户只给名称时，请其提供主页链接。
 
-`crawl` 默认使用登录态 API 按游标多页抓取；遇到 403、异常空页或游标停滞时，在同一游标冷却重试。API 分页仍无法继续时，才启动项目自带的 Playwright 浏览器，滚动主页并拦截页面发出的 `post` 分页响应作回补与交叉确认。随后输出：
+`crawl` 直接打开可见的 Playwright 浏览器，滚动主页并读取该账号的 `post` 分页响应。保存登录信息提示选取消，手机验证由用户在窗口中完成。随后输出：
 
 ```text
 data/{账号名称}/{sec_uid}.json
@@ -43,7 +43,7 @@ JSON 顶层包含 `account`、`crawl` 和 `works`；`works` 是以 `aweme_id` �
 - `media.image_count/duration_ms/width/height`
 - `author` 是唯一上传者；`co_creators` 来自 `cooperation_info.co_creators`，可以包含多个共创者。不要把 `relation_label.user_list` 或好友推荐字段当作共创者。
 
-`published_at` 是带 `+08:00` 时区的北京时间。`crawl.requested_all=true` 表示请求了全部作品；`crawl.completed=true` 表示分页自然结束。`profile_reported_count` 只是主页展示统计，`profile_count_matches` 和 `profile_count_delta` 仅供对照，不能用来判定完整性。若 `completed=false`，先报告分页可能不完整并重试抓取。
+`published_at` 是带 `+08:00` 时区的北京时间。`crawl.requested_all=true` 表示请求了全部作品；`crawl.completed=true` 表示浏览器收到该账号明确标记末页的有效作品响应。`profile_reported_count` 只是主页展示统计，`profile_count_matches` 和 `profile_count_delta` 仅供对照，不能用来判定完整性。若 `completed=false`，先报告分页可能不完整并重试抓取。
 
 ## 筛选清单
 
@@ -83,9 +83,9 @@ JSON 顶层包含 `account`、`crawl` 和 `works`；`works` 是以 `aweme_id` �
 ## 本地数据边界
 
 - `config/cookies.json`、本地 `config*.yml`、`data/` 和 `Downloaded/` 都视为用户本地数据，不提交到 Git。
-- 浏览器负责取得或刷新登录态，并在 API 分页受限时回补清单；单作品下载由本地 Python 客户端完成。
+- 浏览器负责取得或刷新登录态，并直接抓取作品清单；单作品下载由本地 Python 客户端完成。
 - Playwright 抓取主页时拦截页面自身的作品接口 JSON，不从 DOM 文本猜测清单，也不用于搜索账号名称。
-- 浏览器出现“服务异常，请刷新”，或没有捕获到该主页的 `post` 分页响应时，本次回补必须判定失败；页面 DOM 还可能包含推荐作品 ID，不能把它们并入账号清单。
+- 浏览器出现“服务异常，请刷新”，或没有捕获到该主页的 `post` 分页响应时，本次采集必须判定失败；页面 DOM 还可能包含推荐作品 ID，不能把它们并入账号清单。
 - 第一阶段保存完整可筛选元数据；“不让 Cookie 进入对话上下文”不等于减少作品正文、标题、标签或统计字段。
 - 不在回答中粘贴整份真实作品清单。报告数量、筛选逻辑和本地文件路径即可。
 
