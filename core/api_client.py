@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from auth import MsTokenManager
-from tools.cookie_fetcher import _existing_chromium_executable
+from tools.browser_runtime import launch_cached
 from utils.cookie_utils import sanitize_cookies
 from utils.logger import safe_log_url, setup_logger
 from utils.xbogus import XBogus
@@ -1412,16 +1412,13 @@ class DouyinAPIClient:
                         "--no-sandbox",
                     ],
                 }
-                executable_path = _existing_chromium_executable()
-                if executable_path:
-                    launch_options["executable_path"] = executable_path
                 proxy = str(self.proxy or "").strip()
                 if proxy:
                     if proxy.startswith("socks5h://"):
                         proxy = "socks5://" + proxy[len("socks5h://") :]
                     launch_options["proxy"] = {"server": proxy}
 
-                browser = await playwright.chromium.launch(**launch_options)
+                browser = await launch_cached(playwright.chromium, **launch_options)
                 try:
                     context = await browser.new_context(
                         user_agent=self.headers.get("User-Agent", ""),
@@ -1571,14 +1568,6 @@ class DouyinAPIClient:
         )
 
         async with async_playwright() as playwright:
-            executable_path = _existing_chromium_executable() or str(
-                getattr(playwright.chromium, "executable_path", "") or ""
-            )
-            logger.info(
-                "Browser fallback runtime: executable=%s exists=%s",
-                executable_path or "-",
-                bool(executable_path and os.path.exists(executable_path)),
-            )
             launch_options: Dict[str, Any] = {
                 "headless": headless,
                 "args": [
@@ -1587,9 +1576,7 @@ class DouyinAPIClient:
                     "--no-sandbox",
                 ],
             }
-            if executable_path:
-                launch_options["executable_path"] = executable_path
-            browser = await playwright.chromium.launch(**launch_options)
+            browser = await launch_cached(playwright.chromium, **launch_options)
             context = await browser.new_context(
                 user_agent=self.headers.get("User-Agent", ""),
                 locale="zh-CN",
