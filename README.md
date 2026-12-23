@@ -37,7 +37,7 @@ python -m playwright install chromium
 python tools/browser_runtime.py
 ```
 
-The launcher tries the matching build first, then other full Chromium builds in the active Playwright cache, newest revision first. Only launch failures trigger another attempt. It never installs a browser automatically or uses system Chrome. Shared executables keep project login data separate. Compatibility across revisions is not guaranteed.
+The launcher tries the matching build first, then other full Chromium builds in the active Playwright cache, newest revision first. Only launch failures trigger another attempt. If the cache is empty or every build fails to launch, Playwright tries system Chrome with a temporary profile. If that fails, install Chromium using the command above. No browser is downloaded automatically. Website errors do not trigger this switch. Shared executables keep project login data separate. Compatibility across revisions is not guaranteed.
 
 Default caches are `~/Library/Caches/ms-playwright` (macOS), `~/.cache/ms-playwright` (Linux) and `%USERPROFILE%\AppData\Local\ms-playwright` (Windows). For an isolated cache set `PLAYWRIGHT_BROWSERS_PATH` to the same absolute directory during installation, checks and normal use. On Linux, missing libraries may require `python -m playwright install --with-deps chromium` with administrator privileges.
 

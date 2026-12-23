@@ -24,9 +24,12 @@ class BrowserCacheTests(unittest.IsolatedAsyncioTestCase):
         self.binary("chromium_headless_shell-101")
         self.binary("chromium-invalid")
         browser = SimpleNamespace(executable_path=str(self.expected), launch=AsyncMock())
+        await launch_cached(browser, headless=True)
+        browser.launch.assert_awaited_once_with(channel="chrome", headless=True)
+        browser.launch.side_effect = RuntimeError("missing")
         with self.assertRaisesRegex(RuntimeError, "install chromium"):
             await launch_cached(browser)
-        browser.launch.assert_not_called()
+        browser.launch.reset_mock()
         newer = self.binary("chromium-102")
         old = self.binary("chromium-99")
         self.assertEqual(list(candidates(self.expected)), [newer, old])

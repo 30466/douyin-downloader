@@ -1,4 +1,4 @@
-"""Select only complete browser executables from Playwright's own cache."""
+"""Try Playwright Chromium builds before system Chrome."""
 import asyncio
 import os
 import sys
@@ -42,20 +42,22 @@ async def launch_cached(chromium, **options):
     if not expected:
         return await launch(**options)
     paths = list(candidates(expected))
-    if not paths:
-        raise RuntimeError(
-            f'No cached Chromium found. Run "{sys.executable}" -m playwright install chromium'
-        )
-    for index, path in enumerate(paths):
+    for path in paths:
         try:
             browser = await launch(executable_path=path, **options)
         except Exception:
             print(f"Chromium launch failed: {path}", file=sys.stderr)
-            if index + 1 == len(paths):
-                raise
         else:
             print(f"Chromium: {path}", file=sys.stderr)
             return browser
+    try:
+        browser = await launch(channel="chrome", **options)
+    except Exception as error:
+        raise RuntimeError(
+            f'Chromium and Chrome failed. Run "{sys.executable}" -m playwright install chromium'
+        ) from error
+    print("System Chrome", file=sys.stderr)
+    return browser
 
 
 async def check():
